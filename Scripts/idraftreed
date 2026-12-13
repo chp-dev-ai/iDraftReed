@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    printf '%s\n' 'Usage: idraftreed FILE_OR_FOLDER [FILE_OR_FOLDER ...]' >&2
+    exit 64
+fi
+
+app=/Applications/iDraftReed.app
+if [ ! -d "$app" ]; then
+    checkout=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+    app="$checkout/.build/iDraftReed.app"
+fi
+if [ ! -d "$app" ]; then
+    printf '%s\n' 'iDraftReed.app was not found. Install it in /Applications or run make app.' >&2
+    exit 69
+fi
+
+base=$(pwd -P)
+for path do
+    shift
+    case "$path" in
+        /*) ;;
+        *) path="$base/$path" ;;
+    esac
+    if [ ! -e "$path" ]; then
+        printf 'Cannot open: %s\n' "$path" >&2
+        exit 66
+    fi
+    set -- "$@" "$path"
+done
+
+exec /usr/bin/open -a "$app" "$@"

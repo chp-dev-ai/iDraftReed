@@ -1,0 +1,13 @@
+sample,order,mode,run,peakFootprintMiB,loadCPUms,totalCPUms,readyMs
+current,1,base-cold,1,212.111,466.4,901.7,770.46
+current,4,base-cold,2,210.204,419.0,849.7,809.43
+current,5,base-cold,3,209.986,459.6,878.8,909.44
+current,2,new-cold,1,210.501,440.9,995.9,813.33
+current,3,new-cold,2,210.72,493.3,880.0,826.93
+current,6,new-cold,3,210.423,423.7,964.1,772.13
+latest,1,base-cold,1,219.954,425.4,962.1,800.99
+latest,4,base-cold,2,220.517,488.6,1078.4,811.43
+latest,5,base-cold,3,220.048,439.8,1152.1,778.94
+latest,2,new-cold,1,220.72,493.4,1100.8,785.95
+latest,3,new-cold,2,220.954,501.2,1046.2,785.54
+latest,6,new-cold,3,220.798,427.2,930.2,817.16

@@ -1,0 +1,13 @@
+order,variant,coldBodyCount,cumulativeProcessCPUms,maxBlockProcessCPUms,mismatchedBlocksOf41
+1,control,37,50.6500,4.9940,0
+2,aligned,37,49.0050,4.8440,0
+3,quantized,37,44.9580,5.0510,0
+4,snapped,37,34.3940,3.9480,29
+5,snapped,37,34.6820,3.9250,29
+6,quantized,37,51.2020,5.4730,0
+7,aligned,37,50.7980,4.8190,0
+8,control,37,50.3220,4.9190,0
+9,quantized,37,49.9710,5.0460,0
+10,control,37,51.1440,4.9220,0
+11,snapped,37,34.7480,3.6220,29
+12,aligned,37,50.4020,4.9900,0
