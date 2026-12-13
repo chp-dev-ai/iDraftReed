@@ -255,7 +255,7 @@ final class DocumentWorkspace: NSWindowController, NSWindowDelegate, NSToolbarDe
     }
 
     private func insert(_ additions: [WorkspaceTab], after anchor: WorkspaceTab?) {
-        let index = anchor.flatMap { index(of: $0) }.map { $0 + 1 } ?? tabs.count
+        let index = anchor.flatMap { self.index(of: $0) }.map { $0 + 1 } ?? tabs.count
         tabs.insert(contentsOf: additions, at: index)
         for tab in additions { tab.setWorkspace(self) }
     }
