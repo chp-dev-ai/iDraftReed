@@ -1,0 +1,185 @@
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #f6f8fb;
+    font-family: system-ui, -apple-system, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+@media (prefers-color-scheme: dark) {
+    html, body {
+        background: #1e2126;
+    }
+    #viewport {
+        background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+    }
+    #error-banner {
+        background: rgba(120, 32, 32, 0.92);
+        color: #ffecec;
+        border-color: rgba(255, 120, 120, 0.45);
+    }
+}
+
+#viewport {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-image: radial-gradient(rgba(61, 107, 171, 0.14) 1px, transparent 1px);
+    background-size: 20px 20px;
+}
+
+#stage {
+    position: relative;
+    transform-origin: center center;
+    padding: 40px;
+    flex-shrink: 0;
+}
+
+#diagram-host svg {
+    display: block;
+    overflow: visible;
+}
+
+#overlay {
+    position: absolute;
+    left: 40px;
+    top: 40px;
+    pointer-events: auto;
+    overflow: visible;
+}
+
+.node-hit {
+    fill: transparent;
+    stroke: transparent;
+    cursor: pointer;
+}
+
+.node-ring {
+    fill: none;
+    stroke: #2f6fd6;
+    stroke-width: 2;
+    pointer-events: none;
+}
+
+.subgraph-hit {
+    fill: transparent;
+    stroke: transparent;
+    cursor: text;
+}
+
+.subgraph-ring {
+    fill: none;
+    stroke: #2f6fd6;
+    stroke-width: 2;
+    stroke-dasharray: 4 2;
+    pointer-events: none;
+}
+
+.edge-label-hit {
+    fill: transparent;
+    stroke: transparent;
+    cursor: text;
+}
+
+.node-drop-target {
+    fill: rgba(46, 160, 67, 0.12);
+    stroke: #2ea043;
+    stroke-width: 2.5;
+    stroke-dasharray: 5 3;
+    pointer-events: none;
+}
+
+.port-dot {
+    fill: #ffffff;
+    stroke: #2f6fd6;
+    stroke-width: 2;
+    cursor: crosshair;
+    transition: r 0.08s ease;
+}
+
+.port-dot:hover {
+    fill: #2f6fd6;
+}
+
+.edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 16;
+    cursor: pointer;
+}
+
+.edge-highlight {
+    fill: none;
+    stroke: #2f6fd6;
+    stroke-width: 3;
+    stroke-opacity: 0.72;
+    pointer-events: none;
+}
+
+.edge-handle {
+    fill: #ffffff;
+    stroke: #2f6fd6;
+    stroke-width: 2;
+    cursor: grab;
+}
+
+.edge-handle:hover {
+    fill: #2f6fd6;
+}
+
+.drag-line {
+    fill: none;
+    stroke: #2f6fd6;
+    stroke-width: 2.2;
+    stroke-dasharray: 6 4;
+    pointer-events: none;
+}
+
+.inline-node-input {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border: 2px solid #2f6fd6;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #172c49;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    text-align: center;
+    outline: none;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+    z-index: 20;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+@media (prefers-color-scheme: dark) {
+    .inline-node-input {
+        background: #252a33;
+        color: #f0f4f8;
+        border-color: #5b96f2;
+    }
+}
+
+#error-banner {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: rgba(255, 240, 240, 0.96);
+    color: #9b1c1c;
+    border: 1px solid rgba(200, 60, 60, 0.35);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    pointer-events: none;
+}

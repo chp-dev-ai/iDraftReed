@@ -1,0 +1,3 @@
+# Preserve the exact fixture bytes even when core.autocrlf is enabled.
+doc/markdown-tests/workspace/utf8-bom-crlf.md -text
+doc/markdown-tests/workspace/mixed-newlines.md -text

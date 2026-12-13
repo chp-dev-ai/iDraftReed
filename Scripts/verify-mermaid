@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+TMPDIR_WORK="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_WORK"' EXIT
+
+cat <<'EOF' > "$TMPDIR_WORK/harness.swift"
+import Foundation
+
+enum L10n { static func text(_ s: String) -> String { s } }
+
+// 1. Subgraph direction must stay inside its subgraph (never leak to root).
+let sgDirSource = """
+flowchart LR
+    subgraph Host["Host"]
+        direction TB
+        A["Service A"]
+        B["Service B"]
+    end
+    A --> B
+"""
+guard let sgDirChart = MermaidFlowchart.parse(sgDirSource) else {
+    fatalError("Failed to parse subgraph with direction")
+}
+assert(sgDirChart.direction == .lr, "Root direction must remain LR")
+assert(sgDirChart.subgraphs.first?.direction == .tb, "Subgraph direction must be TB")
+let sgDirOut = sgDirChart.toMermaid()
+guard let sgDirReparsed = MermaidFlowchart.parse(sgDirOut) else {
+    fatalError("Failed to reparse subgraph direction output:\n\(sgDirOut)")
+}
+assert(sgDirReparsed.direction == .lr)
+assert(sgDirReparsed.subgraphs.first?.direction == .tb)
+
+// 2. Full edge styles: bidirectional, dottedOpen, thickOpen, circle, cross.
+let edgeSource = """
+flowchart LR
+    A["One"] <-->|"sync"| B["Two"]
+    B -.- C["Three"]
+    C === D["Four"]
+    D o--o E["Five"]
+    E x--x F["Six"]
+"""
+guard let edgeChart = MermaidFlowchart.parse(edgeSource) else {
+    fatalError("Failed to parse extended edge styles")
+}
+assert(edgeChart.edges.count == 5, "Expected 5 edges, got \(edgeChart.edges.count)")
+assert(edgeChart.edges[0].style == .bidirectional && edgeChart.edges[0].label == "sync")
+assert(edgeChart.edges[1].style == .dottedOpen)
+assert(edgeChart.edges[2].style == .thickOpen)
+assert(edgeChart.edges[3].style == .circle)
+assert(edgeChart.edges[4].style == .cross)
+assert(edgeChart.preservedLines.isEmpty, "Unexpected preserved lines: \(edgeChart.preservedLines)")
+
+// 3. Nested subgraph CRUD & node move & rename.
+var nested = MermaidFlowchart.parse("""
+flowchart TD
+    subgraph Outer["Outer"]
+        subgraph Inner["Inner"]
+            X["Node X"]
+        end
+        Y[("DB Y")]
+    end
+    X --> Y
+""")!
+assert(nested.subgraphs.count == 2)
+assert(nested.nodes.first(where: { $0.id == "Y" })?.shape == .cylinder)
+let addedSG = nested.addSubgraph(label: "New SG", parentID: "Outer")
+assert(nested.moveNode(id: "X", toSubgraph: addedSG.id))
+assert(nested.nodes.first(where: { $0.id == "X" })?.subgraphID == addedSG.id)
+assert(nested.renameSubgraph(from: addedSG.id, to: "RenamedSG"))
+assert(nested.nodes.first(where: { $0.id == "X" })?.subgraphID == "RenamedSG")
+assert(nested.removeSubgraph(id: "RenamedSG"))
+assert(nested.nodes.first(where: { $0.id == "X" })?.subgraphID == "Outer")
+assert(nested.renameNode(from: "X", to: "ServiceX"))
+assert(nested.edges[0].from == "ServiceX")
+
+// 4. Reject non-flowchart diagrams.
+assert(MermaidFlowchart.parse("sequenceDiagram\n    A->>B: hi") == nil)
+assert(MermaidFlowchart.parse("erDiagram\n    A ||--o{ B : has") == nil)
+
+print("Mermaid verification passed.")
+EOF
+
+cat "$ROOT/Sources/iDraftReed/MermaidFlowchart.swift" "$TMPDIR_WORK/harness.swift" > "$TMPDIR_WORK/combined.swift"
+swift "$TMPDIR_WORK/combined.swift"
+test -f "$ROOT/Resources/Mermaid/editor.html"
+test -f "$ROOT/Resources/Mermaid/editor.css"
+test -f "$ROOT/Resources/Mermaid/editor.js"

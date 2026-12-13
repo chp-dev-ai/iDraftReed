@@ -1,0 +1,105 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}/.."
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/idraftreed-workspace.XXXXXX")
+bundle="$scratch/WorkspaceVerification.app"
+executable="WorkspaceVerification"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" "$scratch/fixtures"
+cp Resources/Info.plist "$bundle/Contents/"
+cp -R Resources/{en.lproj,zh-Hans.lproj,AppIcon.icns,Mermaid,Math,Emoji} "$bundle/Contents/Resources/"
+probe_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier local.draftreed.verify.$probe_id" "$bundle/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $executable" "$bundle/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName iDraftReed Verification" "$bundle/Contents/Info.plist"
+cleanup() {
+    register="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    if [[ -x "$register" ]]; then "$register" -u "$bundle" >/dev/null 2>&1 || true; fi
+    defaults delete "local.draftreed.verify.$probe_id" >/dev/null 2>&1 || true
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+# Keep a clean checkout usable without a developer's personal document folder.
+corpus=${WORKSPACE_VERIFY_CORPUS:-}
+sample=${WORKSPACE_VERIFY_SCROLL_FILE:-}
+if [[ -z "$corpus" || -z "$sample" ]]; then
+    long_doc="$scratch/scroll.md"
+    {
+        printf '%s\n' '# Release sample' '' '```mermaid' 'flowchart LR' '  A[Write] --> B[Review]' '```' ''
+        for i in {1..120}; do
+            printf '## Section %d\n\n' "$i"
+            printf '%s\n' '| 项目 | 说明 |' '| --- | --- |' "| $i | **Markdown** 文稿中的表格、正文与链接。 |" ''
+            printf '%s\n\n' 'A paragraph with **emphasis**, inline `code` and a [local link](#section-1).'
+        done
+    } > "$long_doc"
+    sample=${sample:-$long_doc}
+fi
+if [[ -z "$corpus" ]]; then
+    corpus="$scratch/corpus"
+    content=$(<doc/markdown-tests/code-language-auto-sample.md)
+    for group in {1..5}; do
+        mkdir -p "$corpus/$group"
+        for i in {1..20}; do
+            printf '# Document %d-%d\n\n%s\n' "$group" "$i" "$content" > "$corpus/$group/$i.md"
+        done
+    done
+    cp "$long_doc" "$corpus/scroll.md"
+fi
+sed '/^@main$/d' Sources/iDraftReed/Application.swift > "$scratch/AppDelegate.swift"
+sources=(Sources/iDraftReed/*.swift)
+sources=(${sources:#Sources/iDraftReed/Application.swift})
+probe_flags=(-D REVISIT_PROBE)
+if [[ "${WORKSPACE_VERIFY_DRAG_PEAK:-0}" == 1 ]]; then
+    probe_flags+=(-D DRAG_PEAK_PROBE)
+fi
+if [[ "${WORKSPACE_VERIFY_GLYPH_CPU:-0}" == 1 ]]; then
+    probe_flags+=(-D GLYPH_CPU_PROBE -D DRAG_PEAK_PROBE)
+fi
+if [[ "${WORKSPACE_VERIFY_ROW_RASTER:-0}" == 1 ]]; then
+    probe_flags+=(-D ROW_RASTER_PROBE)
+fi
+swiftc "${probe_flags[@]}" -O -whole-module-optimization -swift-version 5 -o "$bundle/Contents/MacOS/$executable" "${sources[@]}" "$scratch/AppDelegate.swift" Scripts/workspace-verification.swift Scripts/scroll-repaint-prototype.swift Scripts/textkit-fragment-prototype.swift Scripts/revisited-paragraph-prototype.swift Scripts/glyph-atlas-prototype.swift Scripts/glyph-mask-prototype.swift Scripts/drag-peak-probe.swift
+if (( $# == 0 )); then
+    set -- features restore benchmark
+fi
+for mode in "$@"; do
+    case "$mode" in
+        features) expected="PASS built two-window session" ;;
+        restore) expected="PASS actual relaunch" ;;
+        pinyin)
+            expected="PASS system macOS Pinyin"
+            printf '%s\n' 'In the test editor, type nihao, press Escape, type nihao again, and choose a candidate.'
+            ;;
+        benchmark) expected="phase=warm" ;;
+        outline-click) expected="PASS outline mouse and keyboard navigation" ;;
+        switch-state) expected="PASS independent selection" ;;
+        tab-height) expected="PASS tab height" ;;
+        tab-reorder) expected="PASS mouse drag reordered tabs" ;;
+        tab-reorder-restore) expected="PASS actual relaunch preserved the dragged tab order" ;;
+        sidebar-browse) expected="PASS sidebar browse reuses rows and restores expansions" ;;
+        file-tree) expected="PASS shared file tree selection" ;;
+        rapid-input) expected="PASS fast plain and marked-text input preserves line and caret" ;;
+        deferred-open) expected="PASS queued opens stay unread when the tab selection changes" ;;
+        rapid-open) expected="PASS rapid open loads the last editor" ;;
+        burst-cpu) expected="PASS measured 30 document opens" ;;
+        rapid-tabs) expected="PASS rapid tabs latest presentation" ;;
+        directory) expected="PASS directory workspace state after cold reopen" ;;
+        initial-projection) expected="PASS large initial projection and offscreen decoration range" ;;
+        table-scroll-rows) expected="PASS cached scroll matches native table rows" ;;
+        table-borders) expected="PASS table borders survive initial display" ;;
+        knob-drag) expected="PASS native scrollbar drag" ;;
+        single-document-scroll-cpu) expected="PASS single-document scroll CPU budget" ;;
+        single-document-cpu) expected="PASS single-document CPU budget" ;;
+        repeat-drag|repeat-drag-layers|repeat-drag-surfaces|repeat-drag-pan|repeat-drag-tracking|repeat-drag-atlas|repeat-drag-direct|repeat-drag-once|repeat-drag-display|repeat-drag-warm|repeat-drag-warmline|repeat-drag-display-surface|repeat-drag-half|repeat-drag-threequarters|repeat-drag-uniform|repeat-drag-landing|repeat-drag-spaced|repeat-drag-reuse|repeat-drag-lines|repeat-drag-clipped|repeat-drag-selective|repeat-drag-masks|repeat-drag-shared|repeat-drag-staged|repeat-drag-ahead|repeat-drag-aligned|repeat-drag-cold|repeat-drag-color|repeat-drag-srgb|repeat-drag-prepared|repeat-drag-scroller) expected="PASS repeated forward drag CPU budget" ;;
+        wide-scroll|wide-scroll-partial|wide-scroll-fragments) expected="settledMiB=" ;;
+        *) printf 'Unknown workspace verification mode %s\n' "$mode" >&2; exit 2 ;;
+    esac
+    run=$(mktemp -d "$scratch/run.XXXXXX")
+    printf 'mode=%s corpus=%s scroll_file=%s\n' "$mode" "$corpus" "$sample"
+    open -n -W --env WORKSPACE_VERIFY_MODE="$mode" --env WORKSPACE_VERIFY_FILES="$scratch/fixtures" \
+        --env WORKSPACE_VERIFY_CORPUS="${corpus:A}" \
+        --env WORKSPACE_VERIFY_SCROLL_FILE="${sample:A}" \
+        --env WORKSPACE_VERIFY_SCROLL_VISUALS="${WORKSPACE_VERIFY_SCROLL_VISUALS:-}" \
+        --stdout "$run/stdout" --stderr "$run/stderr" "$bundle"
+    cat "$run/stdout" "$run/stderr"
+    grep -Fq "$expected" "$run/stdout"
+done

@@ -1,0 +1,15 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}/.."
+
+out=.build/markdown-standard
+mkdir -p "$out"
+sources=(Sources/iDraftReed/*.swift)
+# Use the app delegate but let the test harness supply the executable entry point.
+sed '/^@main$/d' Sources/iDraftReed/Application.swift > "$out/AppDelegate.swift"
+swiftc -O -whole-module-optimization -swift-version 5 \
+    "${sources[@]:#Sources/iDraftReed/Application.swift}" "$out/AppDelegate.swift" \
+    Scripts/markdown-standard.swift -o "$out/check"
+
+if (( $# == 0 )); then set -- --offline; fi
+exec "$out/check" "$@"
