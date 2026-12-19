@@ -612,6 +612,38 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         return MarkdownImageTransfer(markup: markup, portableMarkup: portable, origin: editor.documentURL)
     }
 
+    func lineBreakDeletionRange(from selection: NSRange, backward: Bool) -> NSRange? {
+        guard !isSourceMode, let editor, !editor.hasMarkedText(), let text = editor.textStorage?.mutableString,
+              selection.location != NSNotFound, NSMaxRange(selection) <= text.length, text.length > 0,
+              text.length <= MarkdownLiveLayout.maximumLength else { return nil }
+        if backward && selection.length == 0 && selection.location == 0 { return nil }
+        let first = selection.length == 0 && backward ? max(0, selection.location - 1) : selection.location
+        let last = selection.length == 0 ? first : NSMaxRange(selection) - 1
+        var expanded: NSRange?
+        let currentLayout = layoutForCommand(source: editor.string)
+        for offset in first == last ? [first] : [first, last] {
+            guard offset < text.length else { continue }
+            let paragraph = text.lineRange(for: NSRange(location: offset, length: 0))
+            guard text.range(of: "<br", options: [.literal, .caseInsensitive], range: paragraph).location != NSNotFound,
+                  let line = currentLayout.lines[paragraph.location] else { continue }
+            switch line.role {
+            case .code, .fence, .setext, .linkDefinition, .tableDivider:
+                continue
+            default:
+                break
+            }
+            for br in MarkdownInlineSyntax.lineBreaks(in: line) {
+                let range = NSRange(location: paragraph.location + br.location, length: br.length)
+                if selection.length == 0 {
+                    if NSLocationInRange(first, range) { return range }
+                } else if NSIntersectionRange(selection, range).length > 0 {
+                    expanded = NSUnionRange(expanded ?? selection, range)
+                }
+            }
+        }
+        return expanded
+    }
+
     func imageDeletionRange(from selection: NSRange, backward: Bool) -> NSRange? {
         guard !isSourceMode, let editor, !editor.hasMarkedText(), let text = editor.textStorage?.mutableString,
               selection.location != NSNotFound, NSMaxRange(selection) <= text.length, text.length > 0,
@@ -749,6 +781,25 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         return current.tableNavigation(from: selection.location, lineStart: start, forward: forward)
     }
 
+    func insertTableLineBreak(from selection: NSRange) -> MarkdownEdit? {
+        guard let (current, start) = tableLayout(at: selection),
+              let line = current.lines[start], let table = line.table,
+              line.role != .tableDivider, !table.cells.isEmpty,
+              NSMaxRange(selection) <= start + line.contentLength else { return nil }
+        let localStart = selection.location - start
+        let localEnd = NSMaxRange(selection) - start
+        let target: NSRange
+        if table.cells.contains(where: { $0.range.location <= localStart && localEnd <= NSMaxRange($0.range) }) {
+            target = selection
+        } else {
+            let cell = table.cells.first(where: { localStart <= NSMaxRange($0.range) }) ?? table.cells[table.cells.count - 1]
+            let clamped = min(max(localStart, cell.range.location), NSMaxRange(cell.range))
+            target = NSRange(location: start + clamped, length: 0)
+        }
+        return MarkdownEdit(range: target, replacement: "<br>",
+                            selection: NSRange(location: target.location + 4, length: 0))
+    }
+
     func insertTableRow(from selection: NSRange) -> MarkdownEdit? {
         guard let (current, start) = tableLayout(at: selection),
               let line = current.lines[start], NSMaxRange(selection) <= start + line.contentLength else { return nil }
@@ -783,8 +834,21 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         let frame: NSRect
     }
 
+    private func tableAttachmentFit(in storage: NSTextStorage, rowRange: NSRange,
+                                    table: MarkdownLiveLayout.TableLine) -> (cell: MarkdownWrappedTableRow.Cell, width: CGFloat, edges: [CGFloat])? {
+        guard let projected = projection(in: storage, range: rowRange)?.text, projected.length > 0,
+              let attachment = projected.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+              let cell = MarkdownWrappedTableRow.cell(for: attachment) else { return nil }
+        let layout = tableLayout(for: table.columns)
+        let edges = layout.fit?.columnEdges ?? layout.geometry.columnEdges
+        let width = layout.fit?.width ?? attachment.bounds.width
+        guard width > 0 else { return nil }
+        return (cell, width, edges)
+    }
+
     func tableEdgeControl(at point: NSPoint) -> TableEdgeControl? {
         guard hasTables, appliedRevision == revision, let editor, !editor.hasMarkedText(),
+              let textStorage = editor.textStorage,
               let manager = editor.textLayoutManager, let storage = manager.textContentManager,
               let viewport = manager.textViewportLayoutController.viewportRange else { return nil }
         let origin = editor.textContainerOrigin
@@ -800,7 +864,8 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             guard let line = layout.lines[start], let table = line.table else { return true }
             let tableLayout = tableLayout(for: table.columns)
             let frame: NSRect
-            if tableLayout.fit != nil, case .table = line.role,
+            if tableAttachmentFit(in: textStorage, rowRange: line.range, table: table) != nil,
+               case .table = line.role,
                let bounds = fragment.textLineFragments.first?.typographicBounds, bounds.width > 0 {
                 frame = bounds.offsetBy(dx: vertical.minX, dy: vertical.minY)
             } else if let width = tableLayout.geometry.columnEdges.last {
@@ -881,37 +946,35 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         guard rowRange.location == start, let table = currentTableRow(in: text, range: rowRange),
               !table.cells.isEmpty else { return nil }
         let tableLayout = tableLayout(for: table.columns)
-        let fit = tableLayout.fit
+        let attached = tableAttachmentFit(in: textStorage, rowRange: rowRange, table: table)
         let x: CGFloat
         var attachmentFrame: NSRect?
-        if let fit {
+        if let attached {
             guard let glyph = fragment.textLineFragments.first?.typographicBounds, glyph.width > 0 else { return nil }
             let frame = glyph.offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY)
             attachmentFrame = frame
             // AppKit can scale the attachment slightly to fit its own line padding.
-            x = (position.x - frame.minX) * fit.width / frame.width
+            x = (position.x - frame.minX) * attached.width / frame.width
         } else {
             x = position.x - (editor.textContainer?.lineFragmentPadding ?? 0)
         }
-        let edges = fit?.columnEdges ?? tableLayout.geometry.columnEdges
+        let edges = attached?.edges ?? tableLayout.geometry.columnEdges
         guard x >= 0, let edge = edges.dropFirst().firstIndex(where: { x < $0 }) else { return nil }
         let column = edge - 1
         let range = table.cells.indices.contains(column) ? table.cells[column].range : nil
         var insertion: (offset: Int, affinity: NSSelectionAffinity)?
-        if locatingInsertion, let range, let attachmentFrame,
-           let projected = projection(in: textStorage, range: rowRange)?.text, projected.length > 0,
-           let attachment = projected.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
-           let row = MarkdownWrappedTableRow.cell(for: attachment),
-           let hit = row.insertion(column: column, at: position, in: attachmentFrame) {
+        if locatingInsertion, let range, let attachmentFrame, let attached,
+           let hit = attached.cell.insertion(column: column, at: position, in: attachmentFrame) {
             insertion = (start + range.location + min(hit.offset, range.length), hit.affinity)
         }
         return TableCellHit(revision: revision, rowStart: start, column: column,
                             range: range.map { NSRange(location: start + $0.location, length: $0.length) },
-                            isWrapped: fit != nil, insertion: insertion)
+                            isWrapped: attached != nil, insertion: insertion)
     }
 
     func tableCellFrame(at offset: Int) -> NSRect? {
-        guard hasTables, let editor, !editor.hasMarkedText(), let text = editor.textStorage?.mutableString,
+        guard hasTables, let editor, let textStorage = editor.textStorage,
+              let text = editor.textStorage?.mutableString,
               (0...text.length).contains(offset), let manager = editor.textLayoutManager,
               let storage = manager.textContentManager else { return nil }
         let range = text.lineRange(for: NSRange(location: offset, length: 0))
@@ -927,7 +990,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         let height: CGFloat
         let scale: CGFloat
         let edges: [CGFloat]
-        if let fit = tableLayout.fit,
+        if let attached = tableAttachmentFit(in: textStorage, rowRange: range, table: table),
            let glyph = fragment.textLineFragments.first?.typographicBounds, glyph.width > 0 {
             x = frame.minX + glyph.minX
             y = frame.minY + glyph.minY
@@ -952,8 +1015,8 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
                 }
             }
             height = rowHeight
-            scale = glyph.width / fit.width
-            edges = fit.columnEdges
+            scale = glyph.width / attached.width
+            edges = attached.edges
         } else {
             x = origin.x + (editor.textContainer?.lineFragmentPadding ?? 0)
             y = frame.minY
@@ -976,7 +1039,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
     }
 
     func tableCaret(at offset: Int, affinity: NSSelectionAffinity) -> NSRect? {
-        guard hasTables, let editor, !editor.hasMarkedText(), let textStorage = editor.textStorage,
+        guard hasTables, let editor, let textStorage = editor.textStorage,
               (0...textStorage.length).contains(offset), let manager = editor.textLayoutManager,
               let storage = manager.textContentManager else { return nil }
         let text = textStorage.mutableString
@@ -1268,6 +1331,210 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         return NSTextParagraph(attributedString: projected.text)
     }
 
+    func verticalTableStep(from selection: NSRange, affinity: NSSelectionAffinity, down: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+        guard !isSourceMode, selection.length == 0, let editor, !editor.hasMarkedText(),
+              let storage = editor.textStorage, storage.length > 0, storage.length <= MarkdownLiveLayout.maximumLength,
+              (0...storage.length).contains(selection.location) else { return nil }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard let line = currentTableLine(in: source, range: lineRange),
+              case .table = line.role, let table = line.table, !table.cells.isEmpty else { return nil }
+        let local = selection.location - lineRange.location
+        let column = table.cells.firstIndex(where: { local <= NSMaxRange($0.range) }) ?? (table.cells.count - 1)
+        let cell = table.cells[column]
+        let cellOffset = min(max(0, local - cell.range.location), cell.range.length)
+        if let attached = tableAttachmentFit(in: storage, rowRange: lineRange, table: table),
+           let step = attached.cell.verticalStep(column: column, offset: cellOffset, affinity: affinity, down: down) {
+            return (lineRange.location + cell.range.location + min(step.offset, cell.range.length), step.affinity)
+        }
+        var targetLocation = down ? NSMaxRange(lineRange) : lineRange.location
+        while true {
+            let candidateRange: NSRange
+            if down {
+                guard targetLocation < source.length else { return nil }
+                candidateRange = source.lineRange(for: NSRange(location: targetLocation, length: 0))
+                targetLocation = NSMaxRange(candidateRange)
+            } else {
+                guard targetLocation > 0 else { return nil }
+                candidateRange = source.lineRange(for: NSRange(location: targetLocation - 1, length: 0))
+                targetLocation = candidateRange.location
+            }
+            guard let targetLine = currentTableLine(in: source, range: candidateRange) else { return nil }
+            if targetLine.role == .tableDivider { continue }
+            guard case .table = targetLine.role, let targetTable = targetLine.table, !targetTable.cells.isEmpty else { return nil }
+            let targetCell = targetTable.cells[min(column, targetTable.cells.count - 1)]
+            let targetOffset = candidateRange.location + targetCell.range.location + min(cellOffset, targetCell.range.length)
+            return (targetOffset, .downstream)
+        }
+    }
+
+    func tableLineBoundary(from selection: NSRange, affinity: NSSelectionAffinity, toEnd: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+        guard !isSourceMode, selection.length == 0, let editor, !editor.hasMarkedText(),
+              let storage = editor.textStorage, storage.length > 0, storage.length <= MarkdownLiveLayout.maximumLength,
+              (0...storage.length).contains(selection.location) else { return nil }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard let line = currentTableLine(in: source, range: lineRange),
+              case .table = line.role, let table = line.table, !table.cells.isEmpty else { return nil }
+        let local = selection.location - lineRange.location
+        let column = table.cells.firstIndex(where: { local <= NSMaxRange($0.range) }) ?? (table.cells.count - 1)
+        let cell = table.cells[column]
+        let cellOffset = min(max(0, local - cell.range.location), cell.range.length)
+        if let attached = tableAttachmentFit(in: storage, rowRange: lineRange, table: table),
+           let boundary = attached.cell.lineBoundary(column: column, offset: cellOffset, affinity: affinity, toEnd: toEnd) {
+            return (lineRange.location + cell.range.location + min(boundary.offset, cell.range.length), boundary.affinity)
+        }
+        return (lineRange.location + (toEnd ? NSMaxRange(cell.range) : cell.range.location), toEnd ? .upstream : .downstream)
+    }
+
+    func tableWordStep(from selection: NSRange, forward: Bool) -> Int? {
+        guard !isSourceMode, selection.length == 0, let editor, !editor.hasMarkedText(),
+              let storage = editor.textStorage, storage.length > 0, storage.length <= MarkdownLiveLayout.maximumLength,
+              (0...storage.length).contains(selection.location) else { return nil }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard let line = currentTableLine(in: source, range: lineRange),
+              case .table = line.role, let table = line.table, !table.cells.isEmpty else { return nil }
+        let local = selection.location - lineRange.location
+        let column = table.cells.firstIndex(where: { local <= NSMaxRange($0.range) }) ?? (table.cells.count - 1)
+        let cell = table.cells[column]
+        let cellRange = NSRange(location: lineRange.location + cell.range.location, length: cell.range.length)
+        let clamped = min(max(selection.location, cellRange.location), NSMaxRange(cellRange))
+        if forward {
+            if clamped >= NSMaxRange(cellRange) { return NSMaxRange(cellRange) }
+            var target = NSMaxRange(cellRange)
+            source.enumerateSubstrings(in: NSRange(location: clamped, length: NSMaxRange(cellRange) - clamped),
+                                       options: [.byWords, .substringNotRequired]) { _, wordRange, _, stop in
+                target = NSMaxRange(wordRange) > clamped ? NSMaxRange(wordRange) : target
+                stop.pointee = true
+            }
+            return editingOffset(target, forward: true)
+        } else {
+            if clamped <= cellRange.location { return cellRange.location }
+            var target = cellRange.location
+            source.enumerateSubstrings(in: NSRange(location: cellRange.location, length: clamped - cellRange.location),
+                                       options: [.byWords, .reverse, .substringNotRequired]) { _, wordRange, _, stop in
+                target = wordRange.location < clamped ? wordRange.location : target
+                stop.pointee = true
+            }
+            return editingOffset(target, forward: false)
+        }
+    }
+
+    func isInsideTableCell(_ selection: NSRange) -> Bool {
+        guard !isSourceMode, let editor, !editor.hasMarkedText(),
+              let storage = editor.textStorage, selection.location != NSNotFound,
+              NSMaxRange(selection) <= storage.length, storage.length <= MarkdownLiveLayout.maximumLength else { return false }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard NSMaxRange(selection) <= NSMaxRange(lineRange),
+              let line = currentTableLine(in: source, range: lineRange),
+              case .table = line.role, let table = line.table else { return false }
+        let localStart = selection.location - lineRange.location
+        let localEnd = NSMaxRange(selection) - lineRange.location
+        return table.cells.contains { $0.range.location <= localStart && localEnd <= NSMaxRange($0.range) }
+    }
+
+    func escapeTablePipeIfNeeded(at selection: NSRange) -> Bool {
+        guard selection.length == 0, isInsideTableCell(selection),
+              let source = editor?.textStorage?.mutableString else { return false }
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        let local = selection.location - lineRange.location
+        if local > 0, source.character(at: selection.location - 1) == 92 {
+            var slashes = 0
+            var idx = selection.location - 1
+            while idx >= lineRange.location && source.character(at: idx) == 92 {
+                slashes += 1
+                idx -= 1
+            }
+            if slashes % 2 == 1 { return false }
+        }
+        return true
+    }
+
+    enum TableCompoundDeletion {
+        case wordBackward, toBeginningOfLine, toEndOfLine
+    }
+
+    func isInsideCodeOrMath(at offset: Int) -> Bool {
+        guard !isSourceMode, let storage = editor?.textStorage,
+              (0...storage.length).contains(offset), storage.length <= MarkdownLiveLayout.maximumLength else { return false }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: min(offset, max(0, source.length - 1)), length: 0))
+        guard let line = layout.lines[lineRange.location] else { return false }
+        if line.role == .code || line.role == .fence || line.mathBlock != nil { return true }
+        let local = offset - lineRange.location
+        if line.inline.contains(where: { $0.intent.contains(.code) && NSLocationInRange(local, $0.range) }) { return true }
+        if let extensions = editor?.markdownExtensions {
+            let exclusions = MarkdownMath.inlineExclusions(in: line, extensions: extensions)
+            if MarkdownMath.inline(in: line, extensions: extensions, excluding: exclusions)
+                .contains(where: { NSLocationInRange(local, $0.range) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func proseCompoundDeletion(from selection: NSRange, kind: TableCompoundDeletion) -> MarkdownEdit? {
+        guard !isSourceMode, selection.length == 0, let editor, !editor.hasMarkedText(),
+              let storage = editor.textStorage, storage.length > 0, storage.length <= MarkdownLiveLayout.maximumLength,
+              (0...storage.length).contains(selection.location) else { return nil }
+        let source = storage.string as NSString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        var contentEnd = lineRange.location
+        source.getLineStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: selection.location, length: 0))
+        let target: Int
+        switch kind {
+        case .wordBackward:
+            guard selection.location > lineRange.location else { return nil }
+            var wordStart = lineRange.location
+            source.enumerateSubstrings(in: NSRange(location: lineRange.location, length: selection.location - lineRange.location),
+                                       options: [.byWords, .reverse, .substringNotRequired]) { _, wordRange, _, stop in
+                wordStart = wordRange.location
+                stop.pointee = true
+            }
+            target = editingOffset(wordStart, forward: false)
+        case .toBeginningOfLine:
+            target = editingOffset(lineRange.location, forward: true, insertion: true)
+        case .toEndOfLine:
+            target = editingOffset(contentEnd, forward: true)
+        }
+        let low = min(selection.location, target)
+        let high = max(selection.location, target)
+        guard high > low else { return nil }
+        let snappedLow = editingOffset(low, forward: false)
+        let snappedHigh = editingOffset(high, forward: true)
+        let removed = NSRange(location: snappedLow, length: snappedHigh - snappedLow)
+        return MarkdownEdit(range: removed, replacement: "", selection: NSRange(location: snappedLow, length: 0))
+    }
+
+    func tableCompoundDeletion(from selection: NSRange, affinity: NSSelectionAffinity, kind: TableCompoundDeletion) -> MarkdownEdit? {
+        guard selection.length == 0, isInsideTableCell(selection),
+              let editor, let storage = editor.textStorage else { return nil }
+        let source = storage.mutableString
+        let lineRange = source.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard let table = currentTableRow(in: source, range: lineRange),
+              let cell = table.cells.first(where: {
+                  let local = selection.location - lineRange.location
+                  return $0.range.location <= local && local <= NSMaxRange($0.range)
+              }) else { return nil }
+        let cellStart = lineRange.location + cell.range.location
+        let cellEnd = cellStart + cell.range.length
+        let target: Int
+        switch kind {
+        case .wordBackward:
+            target = tableWordStep(from: selection, forward: false) ?? cellStart
+        case .toBeginningOfLine:
+            target = tableLineBoundary(from: selection, affinity: affinity, toEnd: false)?.offset ?? cellStart
+        case .toEndOfLine:
+            target = tableLineBoundary(from: selection, affinity: affinity, toEnd: true)?.offset ?? cellEnd
+        }
+        let low = max(cellStart, min(selection.location, target))
+        let high = min(cellEnd, max(selection.location, target))
+        let removed = NSRange(location: low, length: high - low)
+        return MarkdownEdit(range: removed, replacement: "", selection: NSRange(location: low, length: 0))
+    }
+
     func horizontalTableStep(from selection: NSRange, forward: Bool) -> Int? {
         guard !isSourceMode, selection.length == 0, let editor, !editor.hasMarkedText(),
               let storage = editor.textStorage, storage.length > 0, storage.length <= MarkdownLiveLayout.maximumLength,
@@ -1279,10 +1546,8 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
               case .table = line.role, let table = line.table, !table.cells.isEmpty else { return nil }
 
         let local = offset - lineRange.location
-        let isWrapped = tableLayout(for: table.columns).fit != nil
         let hiddenRanges: [NSRange]
-        if isWrapped,
-           let projected = projection(in: storage, range: lineRange)?.text, projected.length > 0,
+        if let projected = projection(in: storage, range: lineRange)?.text, projected.length > 0,
            let attachment = projected.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
            let wrappedRow = MarkdownWrappedTableRow.cell(for: attachment) {
             hiddenRanges = table.cells.enumerated().flatMap { column, cell in
@@ -1291,6 +1556,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
                 }
             }
         } else {
+            let isWrapped = tableLayout(for: table.columns).fit != nil
             hiddenRanges = isWrapped ? [] : (projection(in: storage, range: lineRange)?.hiddenRanges ?? [])
         }
 
@@ -1386,7 +1652,11 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
                 position = NSMaxRange(hidden)
             }
         } else if insertion {
-            if let hidden = projected.hiddenRanges.first(where: { position > $0.location && position < NSMaxRange($0) }) {
+            let projectedText = projected.text.string as NSString
+            if let hidden = projected.hiddenRanges.first(where: {
+                (position > $0.location && position < NSMaxRange($0)) ||
+                    (position == $0.location && $0.location > 0 && projectedText.character(at: $0.location - 1) == 0x2028)
+            }) {
                 position = NSMaxRange(hidden)
             }
         } else if forward {
@@ -1413,7 +1683,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             $0.range.location <= local && local + selection.length <= NSMaxRange($0.range)
         }) else {
             if selection.length == 0 { return stay }
-            // Preserve table delimiters when deleting a selection spanning multiple cells on the same row.
+            // Preserve table delimiters when deleting a selection spanning multiple cells or multiple table rows.
             if NSMaxRange(selection) <= NSMaxRange(line) {
                 let selEnd = NSMaxRange(selection) - line.location
                 let overlapped = table.cells.filter { $0.range.location < selEnd && NSMaxRange($0.range) > local }
@@ -1430,6 +1700,47 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
                     return MarkdownEdit(range: line, replacement: rowText as String,
                                         selection: NSRange(location: firstCaret, length: 0))
                 }
+            } else {
+                let span = source.lineRange(for: selection)
+                var cursor = span.location
+                let result = NSMutableString()
+                var firstCaret: Int?
+                while cursor < NSMaxRange(span) {
+                    let rowRange = source.lineRange(for: NSRange(location: cursor, length: 0))
+                    defer { cursor = NSMaxRange(rowRange) }
+                    let rawRow = source.substring(with: rowRange)
+                    guard let rowLine = currentTableLine(in: source, range: rowRange) else {
+                        result.append(rawRow)
+                        continue
+                    }
+                    if rowLine.role == .tableDivider {
+                        result.append(rawRow)
+                        continue
+                    }
+                    guard let rowTable = rowLine.table else {
+                        result.append(rawRow)
+                        continue
+                    }
+                    let rowSelStart = max(0, selection.location - rowRange.location)
+                    let rowSelEnd = min(rowRange.length, NSMaxRange(selection) - rowRange.location)
+                    let mutableRow = NSMutableString(string: rawRow)
+                    for c in rowTable.cells.reversed() {
+                        let start = max(rowSelStart, c.range.location)
+                        let end = min(rowSelEnd, NSMaxRange(c.range))
+                        if end > start {
+                            if firstCaret == nil { firstCaret = rowRange.location + start }
+                            else { firstCaret = min(firstCaret!, rowRange.location + start) }
+                            mutableRow.replaceCharacters(in: NSRange(location: start, length: end - start), with: "")
+                        }
+                    }
+                    result.append(mutableRow as String)
+                    if NSMaxRange(rowRange) <= cursor { break }
+                }
+                if let firstCaret {
+                    return MarkdownEdit(range: span, replacement: result as String,
+                                        selection: NSRange(location: firstCaret, length: 0))
+                }
+                return stay
             }
             return nil
         }

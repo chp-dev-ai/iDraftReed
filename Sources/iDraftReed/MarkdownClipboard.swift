@@ -16,6 +16,19 @@ enum MarkdownClipboard: String, CaseIterable {
             ?? AttributedString(source)
     }
 
+    static func plainText(for source: String) -> String {
+        let rendered = Self.rendered(source)
+        var result = ""
+        for run in rendered.runs {
+            var text = String(rendered[run.range].characters)
+            if run.inlinePresentationIntent?.contains(.code) != true, text.contains("<") {
+                text = text.replacingOccurrences(of: #"(?i)<br[ \t]*/?>"#, with: "\n", options: .regularExpression)
+            }
+            result += text
+        }
+        return result
+    }
+
     static func html(for source: String) -> String {
         let block = (try? AttributedString(markdown: source)) ?? AttributedString(source)
         let inline = !source.contains("\n") && block.runs.allSatisfy { run in
@@ -56,7 +69,14 @@ enum MarkdownClipboard: String, CaseIterable {
                     result += "<\(tag)\(style)>"
                 }
             }
+            let inCode = path.contains {
+                if case .codeBlock = $0.kind { return true }
+                return false
+            } || run.inlinePresentationIntent?.contains(.code) == true
             var text = escape(String(rendered[run.range].characters))
+            if !inCode, text.contains("&lt;") {
+                text = text.replacingOccurrences(of: #"(?i)&lt;br[ \t]*/?&gt;"#, with: "<br>", options: .regularExpression)
+            }
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) { text = "<code>\(text)</code>" }
                 if intent.contains(.emphasized) { text = "<em>\(text)</em>" }

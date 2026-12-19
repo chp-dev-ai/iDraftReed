@@ -97,7 +97,10 @@ struct MarkdownEditingContext {
     }
 
     func edit(for command: MarkdownCommand) -> MarkdownEdit? {
-        guard isOutsideCode, NSMaxRange(selection) <= NSMaxRange(line) else { return nil }
+        guard isOutsideCode else { return nil }
+        if NSMaxRange(selection) > NSMaxRange(line) {
+            return multiLineEdit(for: command)
+        }
 
         switch command {
         case .heading(let level):
@@ -178,8 +181,75 @@ struct MarkdownEditingContext {
         }
     }
 
+    private func multiLineEdit(for command: MarkdownCommand) -> MarkdownEdit? {
+        let span = source.lineRange(for: selection)
+        let selectedLines = span
+        switch command {
+        case .paragraph, .quote, .orderedList, .unorderedList, .taskList, .clearStyle:
+            break
+        default:
+            return nil
+        }
+        var lines: [NSRange] = []
+        var cursor = selectedLines.location
+        while cursor < NSMaxRange(selectedLines) {
+            let lineRange = source.lineRange(for: NSRange(location: cursor, length: 0))
+            var contentEnd = lineRange.location
+            source.getLineStart(nil, end: nil, contentsEnd: &contentEnd, for: NSRange(location: cursor, length: 0))
+            lines.append(NSRange(location: lineRange.location, length: contentEnd - lineRange.location))
+            cursor = NSMaxRange(lineRange)
+            if cursor <= lineRange.location { break }
+        }
+        guard !lines.isEmpty else { return nil }
+        let output = NSMutableString(string: source.substring(with: selectedLines))
+        var changed = false
+        var number = 1
+        for (idx, contentRange) in lines.enumerated().reversed() {
+            let lineStr = source.substring(with: contentRange)
+            let localOffset = contentRange.location - selectedLines.location
+            if case .clearStyle = command {
+                if let context = MarkdownEditingContext(source: source as String, selection: contentRange),
+                   let edit = context.clearInlineStyle() {
+                    output.replaceCharacters(in: NSRange(location: edit.range.location - selectedLines.location,
+                                                         length: edit.range.length), with: edit.replacement)
+                    changed = true
+                }
+                continue
+            }
+            if lineStr.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            let prefix: String
+            switch command {
+            case .paragraph: prefix = ""
+            case .quote: prefix = "> "
+            case .orderedList:
+                prefix = "\(idx + 1). "
+                number = idx + 1
+            case .unorderedList: prefix = "- "
+            case .taskList: prefix = "- [ ] "
+            default: prefix = ""
+            }
+            _ = number
+            if let context = MarkdownEditingContext(source: source as String,
+                                                    selection: NSRange(location: contentRange.location, length: 0)) {
+                let edit: MarkdownEdit?
+                if case .paragraph = command {
+                    edit = context.heading(0) ?? context.setParagraphPrefix("")
+                } else {
+                    edit = context.setParagraphPrefix(prefix)
+                }
+                if let edit {
+                    output.replaceCharacters(in: NSRange(location: localOffset, length: edit.range.length), with: edit.replacement)
+                    changed = true
+                }
+            }
+        }
+        guard changed else { return nil }
+        return MarkdownEdit(range: selectedLines, replacement: output as String,
+                            selection: NSRange(location: selectedLines.location, length: output.length))
+    }
+
     private func setParagraphPrefix(_ prefix: String) -> MarkdownEdit? {
-        guard !lineText.contains("|"), !lineText.hasPrefix("<"),
+        guard MarkdownBlocks(text: source, selection: selection, hit: selection.location).table == nil,
               let regex = try? NSRegularExpression(pattern: #"^ {0,3}(?:#{1,6}[ \t]+|>[ \t]?|[0-9]{1,9}[.)][ \t]+|[-+*][ \t]+(?:\[[ xX]\][ \t]+)?)"#)
         else { return nil }
         let match = regex.firstMatch(in: lineText, range: NSRange(location: 0, length: line.length))?.range.length ?? 0
@@ -195,6 +265,8 @@ struct MarkdownEditingContext {
         #"(?<![\\*_])(?<mark>\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\k<mark>(?![*_])"#,
         #"(?<![\\`])(?<mark>`+)(?!`).+?(?<!`)\k<mark>(?!`)"#,
         #"(?<![\\~])~~(?=\S).+?(?<=\S)~~(?!~)"#,
+        #"(?<![\\~])~([^~\s]+)~(?!~)"#,
+        #"(?<![\\\^])\^([^\^\s]+)\^(?!\^)"#,
         #"(?<![\\=])==(?=\S).+?(?<=\S)==(?!=)"#,
         #"(?i)<u>.+?</u>"#,
         #"(?<![!\\])\[(?:\\.|[^\[\]])+\]\((?:\\.|[^()]|\([^()]*\))*\)"#
@@ -224,8 +296,8 @@ struct MarkdownEditingContext {
         for range in ranges.reversed() {
             let markup = source.substring(with: range)
             let unwrapped = markup.first == "`" ? markup : markup.replacingOccurrences(
-                of: #"(?i)<u>(.+?)</u>|(?<!\\)==(\S(?:.*?\S)?)=="#,
-                with: "$1$2", options: .regularExpression)
+                of: #"(?i)<u>(.+?)</u>|(?<!\\)==(\S(?:.*?\S)?)==|(?<![\\~])~([^~\s]+)~(?!~)|(?<![\\\^])\^([^\^\s]+)\^(?!\^)"#,
+                with: "$1$2$3$4", options: .regularExpression)
             let plain = (try? AttributedString(markdown: unwrapped, options: options))
                 .map { String($0.characters) } ?? unwrapped
             output.replaceCharacters(in: NSRange(location: range.location - affected.location, length: range.length), with: plain)
@@ -331,7 +403,7 @@ struct MarkdownEditingContext {
         var start = 0
         var end = 0
         text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: caret, length: 0))
-        guard caret == end, start < end, end - start <= 16_384 else { return nil }
+        guard caret >= start, caret <= end, start < end, end - start <= 16_384 else { return nil }
         let lineRange = NSRange(location: start, length: end - start)
         let line = text.substring(with: lineRange)
         guard line.range(of: #"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"#,
@@ -345,6 +417,7 @@ struct MarkdownEditingContext {
                 return MarkdownEdit(range: lineRange, replacement: prefix,
                                     selection: NSRange(location: start + prefix.utf16.count, length: 0))
             }
+            guard caret >= start + match.range.length else { return nil }
             let marker = raw.substring(with: match.range(at: 2))
             let continuedMarker: String
             if let number = Int(marker.dropLast()), let delimiter = marker.last {
@@ -362,9 +435,33 @@ struct MarkdownEditingContext {
         if quote.range.length == localRange.length {
             return MarkdownEdit(range: lineRange, replacement: "", selection: NSRange(location: start, length: 0))
         }
+        guard caret >= start + quote.range.length else { return nil }
         let insertion = "\n" + raw.substring(with: quote.range)
         return MarkdownEdit(range: NSRange(location: caret, length: 0), replacement: insertion,
                             selection: NSRange(location: caret + insertion.utf16.count, length: 0))
+    }
+
+    static func indentList(in source: String, at selection: NSRange, indent: Bool) -> MarkdownEdit? {
+        let text = source as NSString
+        guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return nil }
+        var start = 0
+        var end = 0
+        text.getLineStart(&start, end: nil, contentsEnd: &end, for: NSRange(location: selection.location, length: 0))
+        guard NSMaxRange(selection) <= end, end - start <= 16_384 else { return nil }
+        let lineRange = NSRange(location: start, length: end - start)
+        let line = text.substring(with: lineRange)
+        guard listContinuation.firstMatch(in: line, range: NSRange(location: 0, length: lineRange.length)) != nil else {
+            return nil
+        }
+        if indent {
+            return MarkdownEdit(range: NSRange(location: start, length: 0), replacement: "  ",
+                                selection: NSRange(location: selection.location + 2, length: selection.length))
+        }
+        let spaces = line.prefix(2).prefix { $0 == " " }.count
+        guard spaces > 0 else { return nil }
+        let removed = NSRange(location: start, length: spaces)
+        let newLoc = max(start, selection.location - spaces)
+        return MarkdownEdit(range: removed, replacement: "", selection: NSRange(location: newLoc, length: selection.length))
     }
 
     static func isInFence(prefix: String) -> Bool {

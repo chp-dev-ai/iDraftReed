@@ -284,6 +284,18 @@ enum MarkdownWrappedTableRow {
             return links.first { $0.rect.contains(NSPoint(x: x, y: y)) }?.url
         }
 
+        func verticalStep(column: Int, offset: Int, affinity: NSSelectionAffinity, down: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+            let size = cellSize()
+            guard labels.indices.contains(column), size.width > 0, size.height > 0 else { return nil }
+            return labels[column].verticalStep(at: offset, affinity: affinity, down: down)
+        }
+
+        func lineBoundary(column: Int, offset: Int, affinity: NSSelectionAffinity, toEnd: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+            let size = cellSize()
+            guard labels.indices.contains(column), size.width > 0, size.height > 0 else { return nil }
+            return labels[column].lineBoundary(at: offset, affinity: affinity, toEnd: toEnd)
+        }
+
         func insertion(column: Int, at point: NSPoint, in frame: NSRect) -> (offset: Int, affinity: NSSelectionAffinity)? {
             let size = cellSize()
             guard labels.indices.contains(column), size.width > 0, size.height > 0, !frame.isEmpty else { return nil }
@@ -356,6 +368,11 @@ enum MarkdownWrappedTableRow {
             return withLayout { layout, container in
                 let local = NSPoint(x: min(max(0, point.x - frame.minX), frame.width),
                                     y: min(max(0, point.y - frame.minY), max(0, frame.height - 1)))
+                let extra = layout.extraLineFragmentRect
+                if !extra.isEmpty, local.y >= extra.minY,
+                   (text.string as NSString).character(at: text.length - 1) == 0x2028 {
+                    return (text.length + hiddenOffsets.count, .downstream)
+                }
                 let glyph = layout.glyphIndex(for: local, in: container)
                 guard glyph < layout.numberOfGlyphs else { return (0, .downstream) }
                 let character = layout.characterIndexForGlyph(at: glyph)
@@ -380,12 +397,63 @@ enum MarkdownWrappedTableRow {
             }
         }
 
+        func verticalStep(at sourceOffset: Int, affinity: NSSelectionAffinity, down: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+            guard text.length > 0 else { return nil }
+            let caretRect = caret(at: sourceOffset, affinity: affinity)
+            let localY = caretRect.midY - frame.minY
+            let targetY = down ? localY + lineHeight : localY - lineHeight
+            guard targetY >= 0, targetY < frame.height else { return nil }
+            let result = insertion(at: NSPoint(x: caretRect.minX, y: frame.minY + targetY))
+            if result.offset == sourceOffset && result.affinity == affinity { return nil }
+            return result
+        }
+
+        func lineBoundary(at sourceOffset: Int, affinity: NSSelectionAffinity, toEnd: Bool) -> (offset: Int, affinity: NSSelectionAffinity)? {
+            guard text.length > 0 else { return (0, .downstream) }
+            let offset = min(text.length, sourceOffset - hiddenOffsets.filter { $0 < sourceOffset }.count)
+            let raw = text.string as NSString
+            return withLayout { layout, _ in
+                if offset == text.length, raw.character(at: text.length - 1) == 0x2028 {
+                    return (text.length + hiddenOffsets.count, .downstream)
+                }
+                let afterBreak = offset > 0 && raw.character(at: offset - 1) == 0x2028
+                let character = min(max(0, offset - (affinity == .upstream && !afterBreak ? 1 : 0)), text.length - 1)
+                let glyph = layout.glyphIndexForCharacter(at: character)
+                guard glyph < layout.numberOfGlyphs else { return nil }
+                var lineGlyphs = NSRange()
+                _ = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs)
+                let lineChars = layout.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
+                var target = toEnd ? NSMaxRange(lineChars) : lineChars.location
+                if toEnd, target > lineChars.location, raw.character(at: target - 1) == 0x2028 {
+                    target -= 1
+                }
+                let targetAffinity: NSSelectionAffinity = (toEnd && target == NSMaxRange(lineChars) && target < text.length) ? .upstream : .downstream
+                var mapped = target
+                for hidden in hiddenOffsets {
+                    if hidden < mapped || (hidden == mapped && target < text.length && targetAffinity == .downstream) {
+                        mapped += 1
+                    }
+                }
+                return (mapped, targetAffinity)
+            }
+        }
+
         func caret(at sourceOffset: Int, affinity: NSSelectionAffinity) -> NSRect {
             let fallback = NSRect(x: frame.minX, y: frame.minY, width: 1, height: lineHeight)
             guard text.length > 0 else { return fallback }
             let offset = min(text.length, sourceOffset - hiddenOffsets.filter { $0 < sourceOffset }.count)
-            let character = min(max(0, offset - (affinity == .upstream ? 1 : 0)), text.length - 1)
+            let raw = text.string as NSString
             return withLayout { layout, _ in
+                if offset == text.length, raw.character(at: text.length - 1) == 0x2028 {
+                    let extra = layout.extraLineFragmentRect
+                    if !extra.isEmpty {
+                        let used = layout.extraLineFragmentUsedRect
+                        return NSRect(x: frame.minX + min(max(0, used.minX), frame.width),
+                                      y: frame.minY + extra.minY, width: 1, height: min(lineHeight, extra.height))
+                    }
+                }
+                let afterBreak = offset > 0 && raw.character(at: offset - 1) == 0x2028
+                let character = min(max(0, offset - (affinity == .upstream && !afterBreak ? 1 : 0)), text.length - 1)
                 let glyph = layout.glyphIndexForCharacter(at: character)
                 guard glyph < layout.numberOfGlyphs else { return fallback }
                 let points = insertionPoints(in: layout, at: character)
@@ -480,7 +548,7 @@ enum MarkdownWrappedTableRow {
                         deleteRanges.append(NSRange(location: runStart, length: utf16Index - runStart))
                         runStart = -1
                     }
-                    if unit == 10 || unit == 13 || unit == 0xFFFC || (0xD800...0xDFFF).contains(unit) {
+                    if unit == 10 || unit == 13 || unit == 0x2028 || unit == 0xFFFC || (0xD800...0xDFFF).contains(unit) {
                         canFastMeasure = false
                     } else if unit >= 0x80 {
                         hasNonASCII = true

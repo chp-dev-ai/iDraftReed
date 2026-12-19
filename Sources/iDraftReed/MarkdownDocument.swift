@@ -207,8 +207,26 @@ final class MarkdownDocument: NSDocument, NSTextViewDelegate {
                 self.promptingExternalChange = false
                 self.hasPendingExternalChange = false
                 if response == .alertFirstButtonReturn {
+                    let savedSelection = self.editor?.selectedRanges.map(\.rangeValue)
+                    let savedScroll = self.editorScroll?.contentView.bounds.origin
                     do {
                         try self.revert(toContentsOf: url, ofType: self.fileType ?? "Markdown")
+                        if let editor = self.editor {
+                            let maxLen = (editor.string as NSString).length
+                            if let savedSelection, !savedSelection.isEmpty {
+                                let clamped = savedSelection.map { r -> NSValue in
+                                    let loc = min(r.location, maxLen)
+                                    let len = min(r.length, maxLen - loc)
+                                    return NSValue(range: NSRange(location: loc, length: len))
+                                }
+                                editor.setSelectedRanges(clamped, affinity: .downstream, stillSelecting: false)
+                            }
+                            if let savedScroll, let clip = self.editorScroll?.contentView {
+                                let origin = clip.constrainBoundsRect(NSRect(origin: savedScroll, size: clip.bounds.size)).origin
+                                clip.scroll(to: origin)
+                                self.editorScroll?.reflectScrolledClipView(clip)
+                            }
+                        }
                     } catch {
                         self.workspace?.host.presentError(error)
                     }

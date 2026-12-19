@@ -53,6 +53,7 @@ enum MarkdownInlineSyntax {
     private static let entity = regex(#"&(?:#[xX][0-9A-Fa-f]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,31});"#)
     private static let escape = regex(#"\\[!-/:-@\[-`{-~]"#)
     private static let htmlTag = regex(#"</?[A-Za-z][^<>]*>"#)
+    private static let lineBreakTag = regex(#"<br[ \t]*/?>"#, options: .caseInsensitive)
     private static let image = regex(#"(?<!!)\!\[[^\]\r\n]*\](?:\([^\r\n]*?\)|\[[^\]\r\n]*\])"#)
     private static let imageMarkup = regex(#"!\[([^\]\r\n]*)\](?:\((?:[^()\r\n]|\([^()\r\n]*\))*\)|\[[^\]\r\n]*\])?"#)
     private static let destinationMarkup = regex(#"^\]\([ \t]*(?:<([^<>\r\n]*)>|((?:\\.|[^\s()<>\\]|\([^()\r\n]*\))*))"#)
@@ -177,16 +178,31 @@ enum MarkdownInlineSyntax {
         return links
     }
 
-    static func substitutions(in line: MarkdownLiveLayout.Line, excluding markup: [NSRange]) -> [(NSRange, String)] {
-        guard line.contentLength <= 16_384,
-              line.raw.utf8.contains(where: { $0 == 92 || $0 == 38 }) else { return [] }
+    static func lineBreaks(in line: MarkdownLiveLayout.Line, excluding markup: [NSRange] = []) -> [NSRange] {
+        guard line.contentLength <= 16_384, line.raw.utf8.contains(60) else { return [] }
         let raw = line.raw as NSString
         let body = NSRange(location: 0, length: line.contentLength)
         guard referenceDefinition.firstMatch(in: line.raw, range: body) == nil else { return [] }
-        let excluded = markup + line.inline.filter { $0.intent.contains(.code) }.map(\.range)
-            + htmlTag.matches(in: line.raw, range: body).map(\.range)
+        let baseExcluded = markup + line.inline.filter { $0.intent.contains(.code) }.map(\.range)
+        return lineBreakTag.matches(in: line.raw, range: body).compactMap { match in
+            guard !overlaps(match.range, baseExcluded),
+                  !isEscaped(match.range.location, in: raw) else { return nil }
+            return match.range
+        }
+    }
+
+    static func substitutions(in line: MarkdownLiveLayout.Line, excluding markup: [NSRange],
+                              lineBreaks allowLineBreaks: Bool = true) -> [(NSRange, String)] {
+        guard line.contentLength <= 16_384,
+              line.raw.utf8.contains(where: { $0 == 92 || $0 == 38 || $0 == 60 }) else { return [] }
+        let raw = line.raw as NSString
+        let body = NSRange(location: 0, length: line.contentLength)
+        guard referenceDefinition.firstMatch(in: line.raw, range: body) == nil else { return [] }
+        let baseExcluded = markup + line.inline.filter { $0.intent.contains(.code) }.map(\.range)
+        let excluded = baseExcluded + htmlTag.matches(in: line.raw, range: body).map(\.range)
         var result: [(NSRange, String)] = []
-        for match in escape.matches(in: line.raw, range: body) where !overlaps(match.range, excluded) {
+        for match in escape.matches(in: line.raw, range: body)
+            where !overlaps(NSRange(location: match.range.location, length: 1), excluded) {
             result.append((NSRange(location: match.range.location, length: 1), ""))
         }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -196,6 +212,11 @@ enum MarkdownInlineSyntax {
             guard let decoded = try? AttributedString(markdown: original, options: options) else { continue }
             let text = String(decoded.characters)
             if text != original { result.append((match.range, text)) }
+        }
+        if allowLineBreaks {
+            for range in lineBreaks(in: line, excluding: markup) {
+                result.append((range, "\u{2028}"))
+            }
         }
         return result
     }

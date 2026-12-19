@@ -27,6 +27,7 @@ struct MarkdownLiveLayout {
     struct TableLine: Equatable {
         let columns: [TableColumn]
         let cells: [MarkdownTableRow.Cell]
+        var hasLineBreaks = false
     }
 
     enum Alert: String {
@@ -555,18 +556,27 @@ struct MarkdownLiveLayout {
                 }
                 next += 1
             }
+            var hasLineBreaks = false
             for row in group {
                 for (column, cell) in row.cells.prefix(columns.count).enumerated() {
-                    let units = cell.value.prefix(100).reduce(0) {
-                        $0 + ($1.unicodeScalars.contains { $0.value >= 0x2E80 } ? 2 : 1)
+                    let parts = cell.value.range(of: "<br", options: .caseInsensitive) != nil
+                        ? cell.value.replacingOccurrences(of: #"(?i)<br[ \t]*/?>"#, with: "\n", options: .regularExpression)
+                            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                        : [cell.value]
+                    if parts.count > 1 { hasLineBreaks = true }
+                    for part in parts {
+                        let units = part.prefix(100).reduce(0) {
+                            $0 + ($1.unicodeScalars.contains { $0.value >= 0x2E80 } ? 2 : 1)
+                        }
+                        columns[column].units = max(columns[column].units, units)
                     }
-                    columns[column].units = max(columns[column].units, units)
                 }
             }
             maximumWidth = max(maximumWidth, MarkdownTableGeometry.widthUnits(for: columns))
-            rows[index + 1].table = TableLine(columns: columns, cells: [])
+            rows[index + 1].table = TableLine(columns: columns, cells: [], hasLineBreaks: hasLineBreaks)
             for row in group {
-                rows[row.index].table = TableLine(columns: columns, cells: Array(row.cells.prefix(columns.count)))
+                rows[row.index].table = TableLine(columns: columns, cells: Array(row.cells.prefix(columns.count)),
+                                                  hasLineBreaks: hasLineBreaks)
             }
             index = next
         }

@@ -99,7 +99,7 @@ private struct SemanticCase {
     }
 
     // Shared with the full suite. These checks need no network, windows or user input.
-    private static func localChecks() -> Bool {
+    @MainActor private static func localChecks() -> Bool {
         let columnsPassed = tableColumnWidths()
         print("\(columnsPassed ? "PASS" : "FAIL") APP-TABLE-WIDTH longer cells use shared width without expanding the table")
         let linksPassed = wrappedTableLinks()
@@ -116,8 +116,186 @@ private struct SemanticCase {
         print("\(sparsePassed ? "PASS" : "FAIL") APP-SPARSE-INVALIDATION distant references keep separate ranges")
         let cachePassed = directoryCacheInvalidation()
         print("\(cachePassed ? "PASS" : "FAIL") APP-DIRECTORY-CACHE in-flight refresh and unrelated root isolation")
+        let lineBreakPassed = lineBreakTags()
+        print("\(lineBreakPassed ? "PASS" : "FAIL") APP-LINE-BREAKS <br> tags render as line breaks while preserving source and code")
         return columnsPassed && linksPassed && insertionPassed && adjacentTablePassed &&
-            codeDetectionPassed && listEmphasisPassed && sparsePassed && cachePassed
+            codeDetectionPassed && listEmphasisPassed && sparsePassed && cachePassed && lineBreakPassed
+    }
+
+    @MainActor private static func lineBreakTags() -> Bool {
+        let sample = "风险：1、升级一轮测试工作量超出预期，已占用部分客户问题处理时间。<br>2、DBU 7 节点升级时间紧迫，引擎升级副本保留测试待下周开展。<br>应对措施：优先闭环 DBU 7 节点升级，下周集中推进升级测试执行与缺陷修复。"
+        let expectedVisible = "风险：1、升级一轮测试工作量超出预期，已占用部分客户问题处理时间。\u{2028}2、DBU 7 节点升级时间紧迫，引擎升级副本保留测试待下周开展。\u{2028}应对措施：优先闭环 DBU 7 节点升级，下周集中推进升级测试执行与缺陷修复。"
+        let layout = MarkdownLiveLayout(sample)
+        guard let line = layout.lines[0] else { return false }
+        let projected = MarkdownLiveParagraph.project(line, size: 14, theme: .native)
+        guard projected.text.length == line.raw.utf16.count,
+              visible(line) == expectedVisible,
+              projected.hiddenRanges.count == 2 else { return false }
+
+        let variants = "a<br>b<br/>c<br />d<BR>e"
+        guard let variantLine = MarkdownLiveLayout(variants).lines[0],
+              visible(variantLine) == "a\u{2028}b\u{2028}c\u{2028}d\u{2028}e" else { return false }
+
+        let literalCases = "escaped \\<br> and inline `<br>`\n```\n<br>\n```\n"
+        let literalLayout = MarkdownLiveLayout(literalCases)
+        guard let literalFirst = literalLayout.lines[0],
+              visible(literalFirst) == "escaped <br> and inline <br>",
+              let codeLine = literalLayout.lines[(literalCases as NSString).range(of: "<br>\n```").location],
+              visible(codeLine) == "<br>" else { return false }
+
+        guard MarkdownClipboard.html(for: "a<br>b `<br>`") == "a<br>b <code>&lt;br&gt;</code>",
+              MarkdownClipboard.html(for: "a<br>b\n\nc") == "<p>a<br>b</p>\n<p>c</p>\n",
+              MarkdownClipboard.plainText(for: "a<br/>b `<br>`") == "a\nb <br>" else { return false }
+
+        let document = MarkdownDocument()
+        do {
+            try document.read(from: Data(sample.utf8), ofType: "Markdown")
+        } catch {
+            return false
+        }
+        document.makeWindowControllers()
+        defer { document.close() }
+        func findEditor(in view: NSView) -> MarkdownTextView? {
+            (view as? MarkdownTextView) ?? view.subviews.lazy.compactMap(findEditor(in:)).first
+        }
+        guard let window = document.windowForSheet, let view = window.contentView,
+              let editor = findEditor(in: view), let manager = editor.textLayoutManager,
+              let storage = manager.textContentManager else { return false }
+        window.setContentSize(NSSize(width: 900, height: 400))
+        window.makeKeyAndOrderFront(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+        manager.ensureLayout(for: storage.documentRange)
+        guard let fragment = manager.textLayoutFragment(for: storage.documentRange.location),
+              fragment.textLineFragments.count >= 3 else { return false }
+
+        let nsSample = sample as NSString
+        let firstBreak = nsSample.range(of: "<br>")
+        let afterBreak = NSMaxRange(firstBreak)
+        editor.setSelectedRange(NSRange(location: afterBreak, length: 0))
+        editor.deleteBackward(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard editor.string == nsSample.replacingCharacters(in: firstBreak, with: ""),
+              editor.selectedRange() == NSRange(location: firstBreak.location, length: 0) else { return false }
+
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard editor.string == sample else { return false }
+
+        editor.setSelectedRange(NSRange(location: firstBreak.location + 1, length: 0))
+        editor.insertText("X", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard editor.string == nsSample.replacingCharacters(in: NSRange(location: afterBreak, length: 0), with: "X") else { return false }
+
+        editor.undoManager?.undo()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        editor.setSelectedRange(NSRange(location: firstBreak.location, length: 0))
+        editor.deleteForward(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard editor.string == nsSample.replacingCharacters(in: firstBreak, with: "") else { return false }
+
+        let tableDoc = MarkdownDocument()
+        do {
+            try tableDoc.read(from: Data("| 列1 | 列2 |\n| --- | --- |\n| 甲 | 乙 |\n".utf8), ofType: "Markdown")
+        } catch {
+            return false
+        }
+        tableDoc.makeWindowControllers()
+        defer { tableDoc.close() }
+        guard let tableWindow = tableDoc.windowForSheet, let tableView = tableWindow.contentView,
+              let tableEditor = findEditor(in: tableView) else { return false }
+        tableWindow.setContentSize(NSSize(width: 800, height: 400))
+        tableWindow.makeKeyAndOrderFront(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12))
+        let cellEnd = NSMaxRange((tableEditor.string as NSString).range(of: "甲"))
+        tableEditor.setSelectedRange(NSRange(location: cellEnd, length: 0))
+        let caretBefore = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        tableEditor.insertNewline(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 甲<br> | 乙 |\n" else { return false }
+        let caretAfter = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        guard caretAfter.minY < caretBefore.minY, caretAfter.minX < caretBefore.minX else { return false }
+        tableEditor.insertText("新行", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 甲<br>新行 | 乙 |\n" else { return false }
+        let caretLine2 = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        tableEditor.insertNewline(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 甲<br>新行<br> | 乙 |\n" else { return false }
+        let caretLine3 = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        guard caretLine3.minY < caretLine2.minY, caretLine3.minX < caretLine2.minX else { return false }
+        guard let threeLineRow = MarkdownLiveLayout(tableEditor.string).lines.values.first(where: { $0.role == .table(false) }) else {
+            return false
+        }
+        let threeLineProj = MarkdownLiveParagraph.project(threeLineRow, size: 14, theme: .native, tableWidth: 700)
+        guard threeLineProj.text.length > 0,
+              let threeAttach = threeLineProj.text.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+              MarkdownWrappedTableRow.cell(for: threeAttach) != nil else { return false }
+        let twoLineProj = MarkdownLiveParagraph.project(
+            MarkdownLiveLayout("| 列1 | 列2 |\n| --- | --- |\n| 甲<br>新行 | 乙 |\n").lines.values.first(where: { $0.role == .table(false) })!,
+            size: 14, theme: .native, tableWidth: 700)
+        guard let twoAttach = twoLineProj.text.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+              MarkdownWrappedTableRow.cell(for: twoAttach) != nil else { return false }
+        let font = NSFont.monospacedSystemFont(ofSize: 14 * 0.95, weight: .regular)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        guard abs((threeAttach.bounds.height - twoAttach.bounds.height) - lineHeight) <= 1 else { return false }
+        tableEditor.undoManager?.undo()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard let rowLine = MarkdownLiveLayout(tableEditor.string).lines.values.first(where: { $0.role == .table(false) }) else {
+            return false
+        }
+        let rowProjection = MarkdownLiveParagraph.project(rowLine, size: 14, theme: .native, tableWidth: 700)
+        guard rowProjection.text.length > 0,
+              let attachment = rowProjection.text.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+              let wrapped = MarkdownWrappedTableRow.cell(for: attachment),
+              wrapped.visibleText(column: 0, range: NSRange(location: 0, length: "甲<br>新行".utf16.count)) == "甲\u{2028}新行" else {
+            return false
+        }
+        let beforeNew = (tableEditor.string as NSString).range(of: "新行").location
+        tableEditor.setSelectedRange(NSRange(location: beforeNew, length: 0))
+        tableEditor.deleteBackward(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 甲新行 | 乙 |\n" else { return false }
+
+        // T-02, T-03, T-04, T-06, T-07: vertical navigation, pipe escaping, compound deletion, padding Enter, units
+        tableEditor.setSelectedRange(NSRange(location: (tableEditor.string as NSString).range(of: "新行").location, length: 0))
+        tableEditor.insertText("|", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 甲\\|新行 | 乙 |\n" else { return false }
+
+        tableEditor.deleteToBeginningOfLine(nil)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        guard tableEditor.string == "| 列1 | 列2 |\n| --- | --- |\n| 新行 | 乙 |\n" else { return false }
+
+        // T-02: vertical navigation inside multi-line cell
+        tableEditor.setSelectedRange(NSRange(location: NSMaxRange((tableEditor.string as NSString).range(of: "新行")), length: 0))
+        tableEditor.insertNewline(nil)
+        tableEditor.insertText("二行", replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.08))
+        let caretRow2Line2 = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        tableEditor.moveUp(nil)
+        let caretRow2Line1 = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        guard caretRow2Line1.minY > caretRow2Line2.minY else { return false }
+        tableEditor.moveUp(nil)
+        let caretRow1 = tableEditor.firstRect(forCharacterRange: tableEditor.selectedRange(), actualRange: nil)
+        guard caretRow1.minY > caretRow2Line1.minY else { return false }
+
+        // T-07: column units split by <br>
+        let brTableLayout = MarkdownLiveLayout("| A | B |\n| --- | --- |\n| 甲<br>乙 | 丙 |\n")
+        guard brTableLayout.lines[0]?.table?.columns[0].units == 4 else { return false }
+
+        // D-01, D-02, D-05: multi-line list edit, mid-line list split, indent, prose with '|'
+        if let proseEdit = MarkdownEditingContext(source: "A | B\nC | D\n", selection: NSRange(location: 0, length: 9))?
+            .edit(for: .unorderedList) {
+            guard proseEdit.replacement == "- A | B\n- C | D\n" else { return false }
+        } else { return false }
+        if let splitEdit = MarkdownEditingContext.continueLine(in: "- abcd", at: 4) {
+            guard splitEdit.replacement == "\n- " else { return false }
+        } else { return false }
+        if let indentEdit = MarkdownEditingContext.indentList(in: "- item", at: NSRange(location: 3, length: 0), indent: true) {
+            guard indentEdit.replacement == "  " else { return false }
+        } else { return false }
+
+        return true
     }
 
     private static func sampleFiles() throws -> Bool {
@@ -629,7 +807,9 @@ private struct SemanticCase {
         // Append a complete row after the pipe-less tail, then navigate backward into its missing cell.
         editor.setSelectedRange(NSRange(location: nextStart, length: 0))
         history.beginUndoGrouping()
-        editor.insertNewline(nil)
+        if let edit = MarkdownLiveLayout(editor.string).insertingTableRow(below: nextStart) {
+            editor.applyTableStructureEdit(edit)
+        }
         editor.insertBacktab(nil)
         let backward = editor.selectedRange().location
         editor.insertText("尾", replacementRange: NSRange(location: NSNotFound, length: 0))

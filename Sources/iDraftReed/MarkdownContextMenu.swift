@@ -61,9 +61,8 @@ extension MarkdownTextView {
             TyporaClipboard.writeHTMLSource(MarkdownClipboard.html(for: source), to: board)
         case .plain:
             let source = formattedClipboardSelection() ?? raw
-            let rendered = MarkdownClipboard.rendered(source)
             board.clearContents()
-            board.setString(String(rendered.characters), forType: .string)
+            board.setString(MarkdownClipboard.plainText(for: source), forType: .string)
         case .simplified:
             TyporaClipboard.write(raw, formatted: formattedClipboardSelection() ?? raw, to: board, includeHTML: true)
         case .pastePlain: break

@@ -180,6 +180,13 @@ final class MarkdownTextView: NSTextView {
         liveMarkdown.drawBlockBackgrounds(in: rect)
     }
 
+    override func showFindIndicator(for charRange: NSRange) {
+        if let cell = liveMarkdown.tableCellFrame(at: charRange.location) {
+            setNeedsDisplay(cell.insetBy(dx: -4, dy: -4))
+        }
+        super.showFindIndicator(for: charRange)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard liveMarkdown.hasTables, window?.firstResponder === self, isEditable else {
@@ -712,7 +719,15 @@ final class MarkdownTextView: NSTextView {
         }
         if replacementRange.location == NSNotFound {
             moveInsertionPoint(forward: true, inserting: true)
-            if let input = insertString as? String, handlePairedInput(input) { return }
+            if let input = insertString as? String {
+                if input == "|", liveMarkdown.escapeTablePipeIfNeeded(at: selectedRange()) {
+                    let range = selectedRange()
+                    _ = apply(MarkdownEdit(range: range, replacement: "\\|",
+                                           selection: NSRange(location: range.location + 2, length: 0)))
+                    return
+                }
+                if handlePairedInput(input) { return }
+            }
         }
         let range = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
         let mathInput = mathInputPosition(for: range)
@@ -745,11 +760,19 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
-        if !moveToAdjacentTableCell(forward: true) { super.insertTab(sender) }
+        if moveToAdjacentTableCell(forward: true) { return }
+        if isEditable, !hasMarkedText(), selectedRanges.count == 1, !usesSourceMode,
+           let edit = MarkdownEditingContext.indentList(in: string, at: selectedRange(), indent: true),
+           apply(edit) { return }
+        super.insertTab(sender)
     }
 
     override func insertBacktab(_ sender: Any?) {
-        if !moveToAdjacentTableCell(forward: false) { super.insertBacktab(sender) }
+        if moveToAdjacentTableCell(forward: false) { return }
+        if isEditable, !hasMarkedText(), selectedRanges.count == 1, !usesSourceMode,
+           let edit = MarkdownEditingContext.indentList(in: string, at: selectedRange(), indent: false),
+           apply(edit) { return }
+        super.insertBacktab(sender)
     }
 
     private func moveToAdjacentTableCell(forward: Bool) -> Bool {
@@ -759,7 +782,7 @@ final class MarkdownTextView: NSTextView {
         switch navigation {
         case .move(let offset):
             let caret = NSRange(location: offset, length: 0)
-            setSelectedRange(caret, affinity: .upstream, stillSelecting: false)
+            setSelectedRange(caret, affinity: .downstream, stillSelecting: false)
             scrollRangeToVisible(caret)
         case .edit(let edit):
             applyTableStructureEdit(edit)
@@ -772,6 +795,7 @@ final class MarkdownTextView: NSTextView {
     private func handlePairedInput(_ input: String) -> Bool {
         guard editingContext != nil, input.utf16.count == 1 else { return false }
         let range = selectedRange()
+        guard !liveMarkdown.isInsideCodeOrMath(at: range.location) else { return false }
         let source = string as NSString
         let character = (input as NSString).character(at: 0)
         let pairs: [String: String] = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'"]
@@ -1000,7 +1024,9 @@ final class MarkdownTextView: NSTextView {
         let raw = (string as NSString).substring(with: range)
         let image = liveMarkdown.imageTransfer(for: range)
         let formatted = range == selected ? formattedClipboardSelection() ?? raw : raw
-        if apply(MarkdownEdit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0))) {
+        let edit = liveMarkdown.tableDeletion(from: range, backward: false) ??
+            MarkdownEdit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0))
+        if apply(edit) {
             if let image { image.write(to: board) }
             else { writeDefaultCopy(raw, formatted: formatted, to: board) }
         }
@@ -1041,7 +1067,7 @@ final class MarkdownTextView: NSTextView {
             TyporaClipboard.write(raw, formatted: formatted, to: board)
         case .plain:
             board.clearContents()
-            board.setString(String(MarkdownClipboard.rendered(formatted).characters), forType: .string)
+            board.setString(MarkdownClipboard.plainText(for: formatted), forType: .string)
         }
     }
 
@@ -1058,9 +1084,15 @@ final class MarkdownTextView: NSTextView {
             TyporaClipboard.readRichHTML(from: board) {
             moveInsertionPoint(forward: true, inserting: true)
             let range = selectedRange()
+            if liveMarkdown.isInsideTableCell(range) {
+                let sanitized = sanitizeForTableCell(markdown)
+                apply(MarkdownEdit(range: range, replacement: sanitized,
+                                   selection: NSRange(location: range.location + sanitized.utf16.count, length: 0)))
+                return true
+            }
             let nsString = string as NSString
-            let endsWithTableRow = markdown.hasSuffix(" |") || markdown.hasSuffix("|")
-            if endsWithTableRow {
+            let isTableBlock = MarkdownBlocks(text: markdown as NSString, selection: NSRange(location: 0, length: 0), hit: 0).table != nil
+            if isTableBlock {
                 let startsAtLine = range.location == 0 ||
                     nsString.character(at: range.location - 1) == 10 ||
                     nsString.character(at: range.location - 1) == 13
@@ -1088,7 +1120,33 @@ final class MarkdownTextView: NSTextView {
 
     override func pasteAsPlainText(_ sender: Any?) {
         moveInsertionPoint(forward: true, inserting: true)
+        let range = selectedRange()
+        if isEditable, !hasMarkedText(), selectedRanges.count == 1, liveMarkdown.isInsideTableCell(range),
+           let plain = NSPasteboard.general.string(forType: .string) {
+            let sanitized = sanitizeForTableCell(plain)
+            apply(MarkdownEdit(range: range, replacement: sanitized,
+                               selection: NSRange(location: range.location + sanitized.utf16.count, length: 0)))
+            return
+        }
         super.pasteAsPlainText(sender)
+    }
+
+    private func sanitizeForTableCell(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var result = ""
+        var escaped = false
+        for character in normalized {
+            if character == "|" && !escaped { result.append("\\") }
+            if character == "\n" {
+                result.append("<br>")
+            } else {
+                result.append(character)
+            }
+            escaped = character == "\\" && !escaped
+        }
+        return result
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -1098,8 +1156,8 @@ final class MarkdownTextView: NSTextView {
             restoreMathCaret(after: mathInput)
             return
         }
-        if isEditable, selectedRanges.count == 1, let edit = liveMarkdown.insertTableRow(from: selectedRange()) {
-            applyTableStructureEdit(edit)
+        if isEditable, selectedRanges.count == 1, let edit = liveMarkdown.insertTableLineBreak(from: selectedRange()) {
+            if apply(edit, refreshLayoutImmediately: true) { scrollRangeToVisible(selectedRange()) }
             return
         }
         if isEditable, !hasMarkedText(), selectedRanges.count == 1, selectedRange().length == 0,
@@ -1175,26 +1233,146 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func deleteBackward(_ sender: Any?) {
-        if !deleteImage(backward: true) && !deleteInTable(backward: true) {
+        if !deleteImage(backward: true) && !deleteLineBreak(backward: true) &&
+            !deleteEmptyPair() && !deleteInTable(backward: true) {
             moveInsertionPoint(forward: false)
             super.deleteBackward(sender)
         }
         if AppPreferences.emojiCompletion { scheduleEmojiCompletion() }
     }
 
+    private func deleteEmptyPair() -> Bool {
+        guard isEditable, !hasMarkedText(), selectedRanges.count == 1 else { return false }
+        let selection = selectedRange()
+        let source = string as NSString
+        guard selection.length == 0, selection.location > 0, selection.location < source.length else { return false }
+        let left = source.character(at: selection.location - 1)
+        let right = source.character(at: selection.location)
+        let isPair = (left == 40 && right == 41) || (left == 91 && right == 93) || (left == 123 && right == 125) ||
+            (left == 34 && right == 34) || (left == 39 && right == 39) ||
+            (left == 42 && right == 42) || (left == 95 && right == 95) || (left == 126 && right == 126)
+        guard isPair else { return false }
+        return apply(MarkdownEdit(range: NSRange(location: selection.location - 1, length: 2),
+                                  replacement: "", selection: NSRange(location: selection.location - 1, length: 0)))
+    }
+
     override func deleteForward(_ sender: Any?) {
-        if deleteImage(backward: false) || deleteInTable(backward: false) { return }
+        if deleteImage(backward: false) || deleteLineBreak(backward: false) || deleteInTable(backward: false) { return }
         moveInsertionPoint(forward: true)
         super.deleteForward(sender)
     }
 
+    override func moveUp(_ sender: Any?) {
+        if let step = liveMarkdown.verticalTableStep(from: selectedRange(), affinity: selectionAffinity, down: false) {
+            setSelectedRange(NSRange(location: step.offset, length: 0), affinity: step.affinity, stillSelecting: false)
+            scrollRangeToVisible(selectedRange())
+            needsDisplay = true
+            return
+        }
+        super.moveUp(sender)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        if let step = liveMarkdown.verticalTableStep(from: selectedRange(), affinity: selectionAffinity, down: true) {
+            setSelectedRange(NSRange(location: step.offset, length: 0), affinity: step.affinity, stillSelecting: false)
+            scrollRangeToVisible(selectedRange())
+            needsDisplay = true
+            return
+        }
+        super.moveDown(sender)
+    }
+
+    override func moveToBeginningOfLine(_ sender: Any?) {
+        if let boundary = liveMarkdown.tableLineBoundary(from: selectedRange(), affinity: selectionAffinity, toEnd: false) {
+            setSelectedRange(NSRange(location: boundary.offset, length: 0), affinity: boundary.affinity, stillSelecting: false)
+            needsDisplay = true
+            return
+        }
+        super.moveToBeginningOfLine(sender)
+    }
+
+    override func moveToEndOfLine(_ sender: Any?) {
+        if let boundary = liveMarkdown.tableLineBoundary(from: selectedRange(), affinity: selectionAffinity, toEnd: true) {
+            setSelectedRange(NSRange(location: boundary.offset, length: 0), affinity: boundary.affinity, stillSelecting: false)
+            needsDisplay = true
+            return
+        }
+        super.moveToEndOfLine(sender)
+    }
+
+    override func moveWordLeft(_ sender: Any?) {
+        if let offset = liveMarkdown.tableWordStep(from: selectedRange(), forward: false) {
+            setSelectedRange(NSRange(location: offset, length: 0))
+            needsDisplay = true
+            return
+        }
+        super.moveWordLeft(sender)
+    }
+
+    override func moveWordRight(_ sender: Any?) {
+        if let offset = liveMarkdown.tableWordStep(from: selectedRange(), forward: true) {
+            setSelectedRange(NSRange(location: offset, length: 0))
+            needsDisplay = true
+            return
+        }
+        super.moveWordRight(sender)
+    }
+
     override func delete(_ sender: Any?) {
-        if !deleteImage(backward: false) { super.delete(sender) }
+        if !deleteImage(backward: false) && !deleteLineBreak(backward: false) && !deleteInTable(backward: false) {
+            super.delete(sender)
+        }
+    }
+
+    override func deleteWordBackward(_ sender: Any?) {
+        if isEditable, selectedRanges.count == 1,
+           let edit = liveMarkdown.tableCompoundDeletion(from: selectedRange(), affinity: selectionAffinity, kind: .wordBackward)
+            ?? liveMarkdown.proseCompoundDeletion(from: selectedRange(), kind: .wordBackward) {
+            _ = apply(edit)
+            return
+        }
+        super.deleteWordBackward(sender)
+    }
+
+    override func deleteToBeginningOfLine(_ sender: Any?) {
+        if isEditable, selectedRanges.count == 1,
+           let edit = liveMarkdown.tableCompoundDeletion(from: selectedRange(), affinity: selectionAffinity, kind: .toBeginningOfLine)
+            ?? liveMarkdown.proseCompoundDeletion(from: selectedRange(), kind: .toBeginningOfLine) {
+            _ = apply(edit)
+            return
+        }
+        super.deleteToBeginningOfLine(sender)
+    }
+
+    override func deleteToEndOfLine(_ sender: Any?) {
+        if isEditable, selectedRanges.count == 1,
+           let edit = liveMarkdown.tableCompoundDeletion(from: selectedRange(), affinity: selectionAffinity, kind: .toEndOfLine)
+            ?? liveMarkdown.proseCompoundDeletion(from: selectedRange(), kind: .toEndOfLine) {
+            _ = apply(edit)
+            return
+        }
+        super.deleteToEndOfLine(sender)
+    }
+
+    override func deleteToEndOfParagraph(_ sender: Any?) {
+        if isEditable, selectedRanges.count == 1,
+           let edit = liveMarkdown.tableCompoundDeletion(from: selectedRange(), affinity: selectionAffinity, kind: .toEndOfLine)
+            ?? liveMarkdown.proseCompoundDeletion(from: selectedRange(), kind: .toEndOfLine) {
+            _ = apply(edit)
+            return
+        }
+        super.deleteToEndOfParagraph(sender)
     }
 
     private func deleteImage(backward: Bool) -> Bool {
         guard isEditable, selectedRanges.count == 1,
               let range = liveMarkdown.imageDeletionRange(from: selectedRange(), backward: backward) else { return false }
+        return apply(MarkdownEdit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0)))
+    }
+
+    private func deleteLineBreak(backward: Bool) -> Bool {
+        guard isEditable, selectedRanges.count == 1,
+              let range = liveMarkdown.lineBreakDeletionRange(from: selectedRange(), backward: backward) else { return false }
         return apply(MarkdownEdit(range: range, replacement: "", selection: NSRange(location: range.location, length: 0)))
     }
 
@@ -1505,9 +1683,7 @@ final class MarkdownTextView: NSTextView {
         guard isEditable, let window, NSMaxRange(range) <= source.length else { return }
         let original = source.substring(with: range)
         let editable = original
-            .replacingOccurrences(of: "<br/>", with: "\n")
-            .replacingOccurrences(of: "<br />", with: "\n")
-            .replacingOccurrences(of: "<br>", with: "\n")
+            .replacingOccurrences(of: #"(?i)<br[ \t]*/?>"#, with: "\n", options: .regularExpression)
 
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 110))
         scroll.hasVerticalScroller = true

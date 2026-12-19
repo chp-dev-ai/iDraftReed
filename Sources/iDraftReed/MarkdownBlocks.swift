@@ -186,13 +186,18 @@ struct MarkdownBlocks {
         return tableReplacement(resized, table: table)
     }
 
+    private static func displayWidth(_ text: String) -> Int {
+        text.reduce(0) { $0 + ($1.unicodeScalars.contains { $0.value >= 0x2E80 } ? 2 : 1) }
+    }
+
     private func tableReplacement(_ rows: [[String]], table: Table, selectionColumn: Int? = nil) -> MarkdownEdit? {
         let original = text.substring(with: table.range)
         let lineEnding = original.hasSuffix("\n") ? "\n" : ""
-        let columns = rows[0].indices.map { column in max(3, rows.map { $0[column].count }.max() ?? 3) }
+        let columns = rows[0].indices.map { column in max(3, rows.map { Self.displayWidth($0[column]) }.max() ?? 3) }
         let outputRows = rows.map { row in
             "| " + row.enumerated().map { index, value in
-                value + String(repeating: " ", count: columns.indices.contains(index) ? max(0, columns[index] - value.count) : 0)
+                let width = Self.displayWidth(value)
+                return value + String(repeating: " ", count: columns.indices.contains(index) ? max(0, columns[index] - width) : 0)
             }.joined(separator: " | ") + " |"
         }
         let result = outputRows.joined(separator: "\n") + lineEnding

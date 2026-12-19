@@ -49,6 +49,14 @@ enum MarkdownLiveParagraph {
             MarkdownTableGeometry.RowLayout(columns: $0.columns, size: size, availableWidth: tableWidth,
                                             fillsWidth: fillsTableWidth)
         }
+        let tableFit: MarkdownTableGeometry.Fit? = if let tableLayout {
+            tableLayout.fit ?? (line.role != .tableDivider &&
+                (line.table?.hasLineBreaks == true || !MarkdownInlineSyntax.lineBreaks(in: line).isEmpty)
+                ? MarkdownTableGeometry.Fit(columnEdges: tableLayout.geometry.columnEdges, padding: tableLayout.geometry.unit)
+                : nil)
+        } else {
+            nil
+        }
         let paragraph = original.map { NSMutableAttributedString(attributedString: $0) } ?? NSMutableAttributedString(string: line.raw)
         let body = NSRange(location: 0, length: line.contentLength)
         let full = NSRange(location: 0, length: paragraph.length)
@@ -147,7 +155,7 @@ enum MarkdownLiveParagraph {
             font = .monospacedSystemFont(ofSize: size * 0.95, weight: header ? .semibold : .regular)
             if let table = line.table, let tableLayout {
                 styleTable(table, source: source, font: font, style: style,
-                           layout: tableLayout, usesAttachment: marked == nil && body.length > 0 && tableLayout.fit != nil,
+                           layout: tableLayout, usesAttachment: body.length > 0 && tableFit != nil,
                            markers: &markers)
             } else {
                 background = header ? theme.tableHeaderBackground : nil
@@ -185,11 +193,12 @@ enum MarkdownLiveParagraph {
             break
         default:
             let structural = markers
+            let allowsLineBreaks = line.role != .tableDivider && (line.table == nil || tableFit != nil)
             applyInline(line, to: paragraph, font: font, source: source, theme: theme, extensions: extensions,
-                        markers: &markers, attachments: &attachments, math: math)
+                        allowsLineBreaks: allowsLineBreaks, markers: &markers, attachments: &attachments, math: math)
             if line.table != nil {
                 // An attachment reads only the cell ranges. Its outer separators never reach TextKit.
-                let drawsCells = marked == nil && tableLayout?.fit != nil && line.role != .tableDivider
+                let drawsCells = tableFit != nil && line.role != .tableDivider
                 let inlineMarkers = markers.dropFirst(structural.count).filter { marker in
                     !structural.contains { NSIntersectionRange($0.0, marker.0).length > 0 }
                 }
@@ -227,8 +236,8 @@ enum MarkdownLiveParagraph {
                 paragraph.addAttributes(attributes, range: range)
             }
         }
-        if marked == nil, body.length > 0, case .table(let header) = line.role, let table = line.table,
-           let fit = tableLayout?.fit {
+        if body.length > 0, case .table(let header) = line.role, let table = line.table,
+           let fit = tableFit {
             let attachment = MarkdownWrappedTableRow.attachment(from: paragraph, table: table, fit: fit,
                                                                  header: header, theme: theme, font: font)
             paragraph.replaceCharacters(in: body, with: "\u{fffc}" + wordJoiners(body.length - 1))
@@ -256,8 +265,9 @@ enum MarkdownLiveParagraph {
 
     private static func applyInline(
         _ line: MarkdownLiveLayout.Line, to paragraph: NSMutableAttributedString, font: NSFont,
-        source: NSString, theme: EditorTheme, extensions: MarkdownExtensions, markers: inout [(NSRange, String)],
-        attachments: inout [Int: NSTextAttachment], math: ((MarkdownMath.Span, CGFloat) -> NSTextAttachment?)?
+        source: NSString, theme: EditorTheme, extensions: MarkdownExtensions, allowsLineBreaks: Bool,
+        markers: inout [(NSRange, String)], attachments: inout [Int: NSTextAttachment],
+        math: ((MarkdownMath.Span, CGFloat) -> NSTextAttachment?)?
     ) {
         let body = NSRange(location: 0, length: source.length)
         for run in line.inline {
@@ -301,8 +311,8 @@ enum MarkdownLiveParagraph {
         }
 
         var tablePipeEscapes: [NSRange] = []
+        var tableCodeContents: [NSRange] = []
         if let table = line.table {
-            var codeContents: [NSRange] = []
             let hasCode = line.raw.utf8.contains(96)
             let hasEscapedPipe = line.raw.utf8.contains(92) && line.raw.range(of: #"\|"#, options: .literal) != nil
             if hasCode {
@@ -314,7 +324,7 @@ enum MarkdownLiveParagraph {
                 for cell in table.cells {
                     for match in tableCode.matches(in: line.raw, range: cell.range) {
                         let content = match.range(at: 2)
-                        codeContents.append(content)
+                        tableCodeContents.append(content)
                         paragraph.addAttributes(attributes, range: content)
                         surround(match.range, content: content, markers: &markers)
                     }
@@ -324,7 +334,7 @@ enum MarkdownLiveParagraph {
                 for cell in table.cells {
                     for match in escapedPipe.matches(in: line.raw, range: cell.range) {
                         let slashes = match.range(at: 1)
-                        let inCode = codeContents.contains { NSLocationInRange(slashes.location, $0) }
+                        let inCode = tableCodeContents.contains { NSLocationInRange(slashes.location, $0) }
                         let keep = inCode ? slashes.length - 1 : (slashes.length - 1) / 2
                         addMarker(NSRange(location: slashes.location + keep, length: slashes.length - keep), to: &markers)
                         tablePipeEscapes.append(match.range)
@@ -382,7 +392,10 @@ enum MarkdownLiveParagraph {
                 addMarker(span.range, replacement: "\u{fffc}", to: &markers)
             }
         }
-        for (range, decoded) in MarkdownInlineSyntax.substitutions(in: line, excluding: markers.map(\.0) + spans.map(\.range) + tablePipeEscapes) {
+        for (range, decoded) in MarkdownInlineSyntax.substitutions(
+            in: line, excluding: markers.map(\.0) + spans.map(\.range) + tablePipeEscapes + tableCodeContents,
+            lineBreaks: allowsLineBreaks
+        ) {
             addMarker(range, replacement: decoded, to: &markers)
         }
     }
