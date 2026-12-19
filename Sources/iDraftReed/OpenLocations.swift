@@ -11,7 +11,7 @@ struct SessionLocation: Codable, Equatable {
     var isReachable: Bool {
         guard let url = file ?? folder, url.isFileURL else { return false }
         guard let directory = try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory else { return false }
-        return file == nil ? directory : (!directory && OpenLocations.isMarkdown(url))
+        return file == nil ? directory : (!directory && OpenLocations.isSupportedDocument(url))
     }
 }
 
@@ -94,7 +94,12 @@ final class OpenLocations {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText)]
+        panel.allowedContentTypes = [
+            UTType(importedAs: "net.daringfireball.markdown", conformingTo: .plainText),
+            .json,
+            UTType(importedAs: "public.yaml", conformingTo: .plainText),
+            .plainText
+        ]
         self.panel = panel
         let origin = menuOrigin
         let directory = directoryRoot(in: origin)
@@ -204,7 +209,7 @@ final class OpenLocations {
                 let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
                 if info.isDirectory == true && info.isPackage != true {
                     openFolder(url, placement: placement)
-                } else if Self.isMarkdown(url) {
+                } else if Self.isSupportedDocument(url) {
                     if case .separateWindow = placement {
                         openDocument(url, from: root, placement: placement, recordsRecent: recordsRecentFiles)
                     } else {
@@ -649,8 +654,14 @@ final class OpenLocations {
         return page
     }
 
+    nonisolated static let supportedExtensions: Set<String> = ["md", "markdown", "txt", "json", "yaml", "yml"]
+
     nonisolated static func isMarkdown(_ url: URL) -> Bool {
         ["md", "markdown"].contains(url.pathExtension.lowercased())
+    }
+
+    nonisolated static func isSupportedDocument(_ url: URL) -> Bool {
+        supportedExtensions.contains(url.pathExtension.lowercased())
     }
 
     static func draggedURLs(_ sender: any NSDraggingInfo) -> [URL] {
@@ -667,7 +678,7 @@ final class OpenLocations {
 
     static func openableFileURLs(_ urls: [URL]) -> [URL] {
         urls.filter { url in
-            if isMarkdown(url) { return true }
+            if isSupportedDocument(url) { return true }
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
             return values?.isDirectory == true && values?.isPackage != true
         }

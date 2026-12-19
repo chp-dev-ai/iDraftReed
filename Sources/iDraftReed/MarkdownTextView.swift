@@ -52,7 +52,12 @@ final class MarkdownTextView: NSTextView {
     var revealAnchor: ((String) -> Bool)?
     var openExternalLink: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     var documentURL: URL? {
-        didSet { if documentURL != oldValue { liveMarkdown.appearanceChanged() } }
+        didSet {
+            if documentURL != oldValue {
+                liveMarkdown.documentLanguage = CodeHighlight.language(for: documentURL)
+                liveMarkdown.appearanceChanged()
+            }
+        }
     }
     private var wrapsLines = true
     private var updatingLayoutWidth = false

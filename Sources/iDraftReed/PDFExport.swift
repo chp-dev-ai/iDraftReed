@@ -59,6 +59,13 @@ enum PDFExport {
             }
         }
         let math = inputs.isEmpty ? [:] : MathRenderEngine.shared.render(inputs)
+        let diagramSources = AppPreferences.rendersMermaid
+            ? lines.compactMap { line -> String? in
+                guard let diagram = line.diagram, line.range.location == diagram.opening else { return nil }
+                return diagram.source
+            }
+            : []
+        let mermaidImages = diagramSources.isEmpty ? [:] : MermaidPreview.shared.renderSync(sources: diagramSources).images
         func geometry(_ formula: MathFormula, offset: Int) -> RenderedMath? {
             if let equations { return equations[offset] }
             return math[formula]
@@ -84,6 +91,24 @@ enum PDFExport {
                         }
                     } else {
                         content.append(MarkdownMath.sourceProjection(line, size: 12, color: .black).text)
+                    }
+                    continue
+                }
+                if let diagram = line.diagram, AppPreferences.rendersMermaid,
+                   let source = diagram.source, let image = mermaidImages[source] {
+                    if line.range.location == diagram.opening {
+                        let scale = min(1, (width - 12) / image.size.width, 660 / image.size.height)
+                        let sized = NSImage(size: NSSize(width: image.size.width * scale, height: image.size.height * scale))
+                        for rep in image.representations { sized.addRepresentation(rep) }
+                        let attachment = NSTextAttachment()
+                        attachment.attachmentCell = NSTextAttachmentCell(imageCell: sized)
+                        let paragraph = NSMutableParagraphStyle()
+                        paragraph.paragraphSpacingBefore = 8
+                        paragraph.paragraphSpacing = 8
+                        let attr = NSMutableAttributedString(attachment: attachment)
+                        attr.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attr.length))
+                        attr.append(NSAttributedString(string: "\n"))
+                        content.append(attr)
                     }
                     continue
                 }

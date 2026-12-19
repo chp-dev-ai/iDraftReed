@@ -248,7 +248,7 @@ final class FolderBrowser: NSView, NSOutlineViewDataSource, NSOutlineViewDelegat
                 .compactMap { item -> DirectoryIndex.Child? in
                     guard let info = try? item.resourceValues(forKeys: keys) else { return nil }
                     let directory = info.isDirectory == true && info.isPackage != true && info.isSymbolicLink != true
-                    guard directory || (info.isDirectory != true && OpenLocations.isMarkdown(item)) else { return nil }
+                    guard directory || (info.isDirectory != true && OpenLocations.isSupportedDocument(item)) else { return nil }
                     return DirectoryIndex.Child(url: item, directory: directory)
                 }
                 .sorted { lhs, rhs in

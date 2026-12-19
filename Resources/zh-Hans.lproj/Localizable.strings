@@ -405,3 +405,10 @@
 "Drag a node's dot to another node to connect • Double-click canvas to add a node • Drag edge endpoints to reconnect" = "拖拽节点边缘圆点到其他节点以连线 • 双击空白处新建节点 • 拖拽连线两端可重连";
 "Double-click a node to edit its text • Drag a node's dot to connect • Double-click canvas to add a node" = "双击节点直接修改名称 • 拖拽节点边缘圆点连线 • 双击空白处新建节点";
 "Advanced lines (such as subgraphs or styles) are preserved verbatim." = "子图、样式等高级语法将按原样保留。";
+"Delete" = "删除";
+"Double Circle" = "双圆";
+"Hexagon" = "六边形";
+"Parallelogram" = "平行四边形";
+"Parallelogram (Alt)" = "反向平行四边形";
+"Trapezoid" = "梯形";
+"Trapezoid (Alt)" = "倒梯形";

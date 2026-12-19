@@ -29,7 +29,7 @@ enum MarkdownClipboard: String, CaseIterable {
         return result
     }
 
-    static func html(for source: String) -> String {
+    static func html(for source: String, mermaidSVGs: [String: String] = [:]) -> String {
         let block = (try? AttributedString(markdown: source)) ?? AttributedString(source)
         let inline = !source.contains("\n") && block.runs.allSatisfy { run in
             (run.presentationIntent?.components ?? []).allSatisfy { component in
@@ -40,11 +40,25 @@ enum MarkdownClipboard: String, CaseIterable {
         let rendered = inline ? Self.rendered(source) : block
         var result = ""
         var active: [PresentationIntent.IntentType] = []
+        var bufferingMermaid = false
+        var mermaidBuffer = ""
         let titles = linkTitles(in: source)
         func close(_ component: PresentationIntent.IntentType, parent: PresentationIntent.Kind?) -> String {
             switch component.kind {
             case .tableHeaderRow: return "</tr></thead>\n"
-            case .codeBlock: return "</code></pre>\n"
+            case .codeBlock:
+                if bufferingMermaid {
+                    bufferingMermaid = false
+                    let trimmed = mermaidBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let svg = mermaidSVGs[mermaidBuffer] ?? mermaidSVGs[trimmed]
+                    let raw = mermaidBuffer
+                    mermaidBuffer = ""
+                    if let svg {
+                        return "<div class=\"mermaid-diagram\">\(svg)</div>\n"
+                    }
+                    return "<pre><code lang=\"mermaid\">\(escape(raw))</code></pre>\n"
+                }
+                return "</code></pre>\n"
             default: return tag(for: component.kind, parent: parent).map { "</\($0)>\n" } ?? ""
             }
         }
@@ -61,13 +75,23 @@ enum MarkdownClipboard: String, CaseIterable {
                 } else if case .tableHeaderRow = kind {
                     result += "<thead><tr>"
                 } else if case .codeBlock(let language) = kind {
-                    result += "<pre><code"
-                    if let language, !language.isEmpty { result += " lang=\"\(escape(language))\"" }
-                    result += ">"
+                    if !mermaidSVGs.isEmpty, language?.lowercased() == "mermaid" {
+                        bufferingMermaid = true
+                        mermaidBuffer = ""
+                    } else {
+                        result += "<pre><code"
+                        if let language, !language.isEmpty { result += " lang=\"\(escape(language))\"" }
+                        result += ">"
+                    }
                 } else if let tag = tag(for: kind, parent: index > 0 ? path[index - 1].kind : nil) {
                     let style = tableAlignment(for: kind, in: path).map { " style=\"text-align:\($0);\"" } ?? ""
                     result += "<\(tag)\(style)>"
                 }
+            }
+            if bufferingMermaid {
+                mermaidBuffer += String(rendered[run.range].characters)
+                active = path
+                continue
             }
             let inCode = path.contains {
                 if case .codeBlock = $0.kind { return true }

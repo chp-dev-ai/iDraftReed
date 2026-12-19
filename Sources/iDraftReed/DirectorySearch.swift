@@ -42,7 +42,7 @@ enum DirectorySearch {
             var files: [URL] = []
             for (index, entry) in entries.enumerated() {
                 if index >= maximumEntries { limited = true; break }
-                guard let url = entry as? URL, OpenLocations.isMarkdown(url),
+                guard let url = entry as? URL, OpenLocations.isSupportedDocument(url),
                       let info = try? url.resourceValues(forKeys: Set(keys)),
                       info.isRegularFile == true, info.isSymbolicLink != true else { continue }
                 files.append(url)

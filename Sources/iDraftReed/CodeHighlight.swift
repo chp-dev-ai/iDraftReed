@@ -103,8 +103,17 @@ enum CodeHighlight {
 
     static func supports(_ language: String) -> Bool { grammars[language.lowercased()] != nil }
 
-    static func tokens(in source: String, range: NSRange, language: String, limit: Int) -> [Token] {
-        guard range.length > 0, range.length <= blockLimit, limit > 0,
+    static func language(for url: URL?) -> String? {
+        switch url?.pathExtension.lowercased() {
+        case "json": "json"
+        case "yaml", "yml": "yaml"
+        default: nil
+        }
+    }
+
+    static func tokens(in source: String, range: NSRange, language: String, limit: Int,
+                       enforcesBlockLimit: Bool = true) -> [Token] {
+        guard range.length > 0, !enforcesBlockLimit || range.length <= blockLimit, limit > 0,
               let grammar = grammars[language.lowercased()] else { return [] }
         let text = source as NSString
         var result: [Token] = []

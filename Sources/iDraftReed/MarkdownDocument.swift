@@ -284,7 +284,7 @@ final class MarkdownDocument: NSDocument, NSTextViewDelegate {
             completion()
             return nil
         }
-        return MarkdownLiveEditor.prepareInitialLayout(snapshot) { [weak self] layout in
+        return MarkdownLiveEditor.prepareInitialLayout(snapshot, documentLanguage: CodeHighlight.language(for: fileURL)) { [weak self] layout in
             if let self, self.editor == nil, self.source.text.utf8.elementsEqual(snapshot.utf8) { self.preparedInitialLayout = layout }
             completion()
         }
@@ -516,7 +516,8 @@ final class MarkdownDocument: NSDocument, NSTextViewDelegate {
             split.view.layoutSubtreeIfNeeded()
         }
         scroll.magnification = state?.magnification ?? CGFloat(AppPreferences.defaultZoom) / 100
-        let layout = state?.layout ?? preparedInitialLayout ?? MarkdownLiveLayout(source.text)
+        let layout = state?.layout ?? preparedInitialLayout
+            ?? MarkdownLiveLayout(source.text, documentLanguage: CodeHighlight.language(for: fileURL))
         preparedInitialLayout = nil
         editor.loadInitialMarkdown(source.text, layout: layout, selection: state?.selection, affinity: state?.affinity ?? .downstream)
     }

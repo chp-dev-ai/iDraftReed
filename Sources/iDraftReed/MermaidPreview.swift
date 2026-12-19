@@ -6,7 +6,7 @@ final class MermaidPreview: NSObject, WKNavigationDelegate {
     static let shared = MermaidPreview()
     nonisolated static let maximumLength = 32 * 1024
 
-    private var images: [String: (image: NSImage, cost: Int)] = [:]
+    private var images: [String: (image: NSImage, svg: String?, cost: Int)] = [:]
     private var imageOrder: [String] = []
     private var imageCost = 0
     private var failed: Set<String> = []
@@ -27,6 +27,50 @@ final class MermaidPreview: NSObject, WKNavigationDelegate {
             imageOrder.append(source)
         }
         return entry.image
+    }
+
+    func cachedSVG(for source: String) -> String? {
+        images[source]?.svg
+    }
+
+    func renderSync(sources: [String], timeout: TimeInterval = 10) -> (images: [String: NSImage], svgs: [String: String]) {
+        var unique: [String] = []
+        var seen: Set<String> = []
+        for source in sources where !source.isEmpty && source.utf8.count <= Self.maximumLength {
+            if seen.insert(source).inserted { unique.append(source) }
+        }
+        guard !unique.isEmpty else { return ([:], [:]) }
+
+        final class SyncToken {}
+        let token = SyncToken()
+        defer { cancelRequests(for: token) }
+
+        for source in unique where cachedImage(for: source) == nil && !failed.contains(source) {
+            requestImage(for: source, owner: token) {}
+        }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let pending = unique.contains { source in
+                cachedImage(for: source) == nil
+                    && !failed.contains(source)
+                    && requests.contains(where: { $0.source == source })
+            }
+            if !pending { break }
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        }
+
+        var renderedImages: [String: NSImage] = [:]
+        var renderedSVGs: [String: String] = [:]
+        for source in unique {
+            if let image = cachedImage(for: source) {
+                renderedImages[source] = image
+            }
+            if let svg = cachedSVG(for: source) {
+                renderedSVGs[source] = svg
+            }
+        }
+        return (renderedImages, renderedSVGs)
     }
 
     func requestImage(for source: String, owner: AnyObject, refresh: @escaping () -> Void) {
@@ -107,28 +151,35 @@ final class MermaidPreview: NSObject, WKNavigationDelegate {
         webView.callAsyncJavaScript("return await renderDiagram(source)", arguments: ["source": request.source],
                                     in: nil, in: .page) { [weak self, weak webView] result in
             guard let self, let webView, webView === self.webView else { return }
-            guard let size = (try? result.get()) as? [String: CGFloat],
-                  let width = size["width"], let height = size["height"],
-                  (1...4096).contains(width), (1...4096).contains(height) else {
-                self.finishRender(nil)
+            guard let dict = (try? result.get()) as? [String: Any],
+                  let widthNum = dict["width"] as? NSNumber,
+                  let heightNum = dict["height"] as? NSNumber else {
+                self.finishRender(nil, svg: nil)
+                return
+            }
+            let width = CGFloat(widthNum.doubleValue)
+            let height = CGFloat(heightNum.doubleValue)
+            let svg = dict["svg"] as? String
+            guard (1...4096).contains(width), (1...4096).contains(height) else {
+                self.finishRender(nil, svg: nil)
                 return
             }
             let configuration = WKPDFConfiguration()
             configuration.rect = CGRect(x: 0, y: 0, width: width, height: height)
             webView.createPDF(configuration: configuration) { [weak self, weak webView] result in
                 guard let self, let webView, webView === self.webView else { return }
-                self.finishRender(try? result.get())
+                self.finishRender(try? result.get(), svg: svg)
             }
         }
     }
 
-    private func finishRender(_ pdf: Data?) {
+    private func finishRender(_ pdf: Data?, svg: String?) {
         let completed = requests.removeFirst()
         if let pdf, pdf.count <= 4 * 1024 * 1024, let representation = NSPDFImageRep(data: pdf) {
             let image = NSImage(size: representation.size)
             image.cacheMode = .never
             image.addRepresentation(representation)
-            cache(image, for: completed.source, cost: pdf.count)
+            cache(image, svg: svg, for: completed.source, cost: pdf.count)
             for refresh in completed.refresh.values { refresh() }
         } else {
             rememberFailure(completed.source)
@@ -155,7 +206,7 @@ final class MermaidPreview: NSObject, WKNavigationDelegate {
         if !requests.isEmpty { loadRenderer() }
     }
 
-    private func cache(_ image: NSImage, for source: String, cost: Int) {
+    private func cache(_ image: NSImage, svg: String?, for source: String, cost: Int) {
         let byteLimit = 24 * 1024 * 1024
         if let existing = images.removeValue(forKey: source) {
             imageCost -= existing.cost
@@ -166,7 +217,7 @@ final class MermaidPreview: NSObject, WKNavigationDelegate {
             imageCost -= images.removeValue(forKey: oldest)?.cost ?? 0
         }
         imageOrder.append(source)
-        images[source] = (image, cost)
+        images[source] = (image, svg, cost)
         imageCost += cost
     }
 

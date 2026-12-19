@@ -11,6 +11,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
     private var revision = 0
     private var appliedRevision = 0
     private var layout = MarkdownLiveLayout("")
+    var documentLanguage: String?
     private var commandLayout: MarkdownLiveLayout?
     private struct TableProjectionEdit {
         let range: NSRange
@@ -117,10 +118,12 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         !isSourceMode && appliedRevision == revision ? layout : nil
     }
 
-    static func prepareInitialLayout(_ source: String, completion: @escaping (MarkdownLiveLayout?) -> Void) -> BlockOperation {
+    static func prepareInitialLayout(_ source: String, documentLanguage: String? = nil,
+                                     completion: @escaping (MarkdownLiveLayout?) -> Void) -> BlockOperation {
         let cancellation = BlockOperation()
         parser.async {
-            let layout = try? MarkdownLiveLayout(source, cancelled: { cancellation.isCancelled })
+            let layout = try? MarkdownLiveLayout(source, documentLanguage: documentLanguage,
+                                                   cancelled: { cancellation.isCancelled })
             DispatchQueue.main.async { completion(cancellation.isCancelled ? nil : layout) }
         }
         return cancellation
@@ -391,7 +394,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         let source = snapshot ?? editor.committedSourceSnapshot()
         let previous = layout
         if immediateEditRange != nil || (!afterEdit && length <= 24 * 1024) {
-            let next = MarkdownLiveLayout(source)
+            let next = MarkdownLiveLayout(source, documentLanguage: documentLanguage)
             var changed = next.changedParagraphs(from: previous)
             if let range = immediateEditRange, NSMaxRange(range) <= length {
                 // Identical empty rows may match the old suffix even though TextKit just inserted them.
@@ -399,10 +402,12 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             }
             apply(next, invalidating: changed)
         } else {
+            let docLanguage = documentLanguage
             let task = BlockOperation()
             task.addExecutionBlock { [weak self, weak task] in
                 guard let task,
-                      let next = try? MarkdownLiveLayout(source, cancelled: { task.isCancelled }),
+                      let next = try? MarkdownLiveLayout(source, documentLanguage: docLanguage,
+                                                         cancelled: { task.isCancelled }),
                       !task.isCancelled else { return }
                 let invalidation = next.changedParagraphs(from: previous)
                 guard !task.isCancelled else { return }
@@ -434,7 +439,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
     private func layoutForCommand(source: String) -> MarkdownLiveLayout {
         if !isSourceMode && appliedRevision == revision { return layout }
         if let commandLayout { return commandLayout }
-        let next = MarkdownLiveLayout(source)
+        let next = MarkdownLiveLayout(source, documentLanguage: documentLanguage)
         commandLayout = next
         return next
     }
@@ -2096,7 +2101,8 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             return line
         }
         // Keep newly edited text styled while the document-wide background parse catches up.
-        guard range.length <= 16_384, var local = MarkdownLiveLayout(substring).lines[0] else { return nil }
+        guard range.length <= 16_384,
+              var local = MarkdownLiveLayout(substring, documentLanguage: documentLanguage).lines[0] else { return nil }
         if let previous = layout.lines[range.location] {
             if previous.role == .code {
                 local.role = .code

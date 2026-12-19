@@ -37,5 +37,5 @@ globalThis.renderDiagram = async (source) => {
     svg.style.display = 'block';
     await document.fonts.ready;
     const size = svg.getBoundingClientRect();
-    return { width: size.width, height: size.height };
+    return { width: size.width, height: size.height, svg: host.innerHTML };
 };

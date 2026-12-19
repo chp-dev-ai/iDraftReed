@@ -93,12 +93,12 @@ struct MarkdownLiveLayout {
     let maximumTableUnits: Int
     var hasTables: Bool { maximumTableUnits > 0 }
 
-    init(_ input: String) {
+    init(_ input: String, documentLanguage: String? = nil) {
         // The synchronous callers opt out of cancellation.
-        self = try! Self(input, cancelled: { false })
+        self = try! Self(input, documentLanguage: documentLanguage, cancelled: { false })
     }
 
-    init(_ input: String, cancelled: () -> Bool) throws {
+    init(_ input: String, documentLanguage: String? = nil, cancelled: () -> Bool) throws {
         func checkCancellation() throws {
             if cancelled() { throw CancellationError() }
         }
@@ -130,6 +130,43 @@ struct MarkdownLiveLayout {
             let range = NSRange(location: position, length: end - position)
             rows.append(Line(range: range, raw: text.substring(with: range), contentLength: contentEnd - position))
             position = end
+        }
+
+        if let documentLanguage, CodeHighlight.supports(documentLanguage) {
+            for index in rows.indices {
+                rows[index].role = .code
+                rows[index].codePart = .body
+                rows[index].codeLineNumber = index + 1
+            }
+            let highlightLength = min(text.length, CodeHighlight.documentBudget)
+            if highlightLength > 0 {
+                let tokens = CodeHighlight.tokens(in: source, range: NSRange(location: 0, length: highlightLength),
+                                                  language: documentLanguage, limit: 8_192, enforcesBlockLimit: false)
+                var row = 0
+                for token in tokens {
+                    while row < rows.count, NSMaxRange(rows[row].range) <= token.range.location { row += 1 }
+                    var index = row
+                    while index < rows.count, rows[index].range.location < NSMaxRange(token.range) {
+                        let line = rows[index]
+                        let body = NSRange(location: line.range.location, length: line.contentLength)
+                        let overlap = NSIntersectionRange(body, token.range)
+                        if overlap.length > 0 {
+                            let local = NSRange(location: overlap.location - body.location, length: overlap.length)
+                            rows[index].codeTokens.append(.init(range: local, kind: token.kind))
+                        }
+                        index += 1
+                    }
+                }
+            }
+            headings = []
+            hasDiagrams = false
+            blockDecorationOffsets = rows.map(\.range.location)
+            hasLinkMarkup = false
+            hasBareLinkCandidates = false
+            maximumTableUnits = 0
+            lines = Dictionary(uniqueKeysWithValues: rows.map { ($0.range.location, $0) })
+            lineStartsByEnd = Dictionary(uniqueKeysWithValues: rows.map { (NSMaxRange($0.range), $0.range.location) })
+            return
         }
 
         try checkCancellation()

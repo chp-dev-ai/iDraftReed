@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 @MainActor
-final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSTextFieldDelegate {
+final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, NSTextFieldDelegate, NSMenuItemValidation {
     private enum Selection: Equatable {
         case none
         case subgraph(String)
@@ -25,6 +25,8 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
     private var chart: MermaidFlowchart
     private var undoStack: [MermaidFlowchart] = []
     private var redoStack: [MermaidFlowchart] = []
+    private var labelEditBaseline: MermaidFlowchart?
+    private var labelRenderWorkItem: DispatchWorkItem?
     private var selection: Selection = .none
 
     // Toolbar controls
@@ -741,6 +743,7 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     @objc private func undoClicked(_ sender: Any?) {
+        commitPendingLabelEdit(pushToWebView: false)
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(chart)
         chart = previous
@@ -749,11 +752,30 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     @objc private func redoClicked(_ sender: Any?) {
+        commitPendingLabelEdit(pushToWebView: false)
         guard let next = redoStack.popLast() else { return }
         undoStack.append(chart)
         chart = next
         updateUIState()
         pushStateToWebView()
+    }
+
+    @objc func undo(_ sender: Any?) {
+        undoClicked(sender)
+    }
+
+    @objc func redo(_ sender: Any?) {
+        redoClicked(sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(undo(_:)) {
+            return !undoStack.isEmpty || (labelEditBaseline != nil && labelEditBaseline != chart)
+        }
+        if menuItem.action == #selector(redo(_:)) {
+            return !redoStack.isEmpty
+        }
+        return true
     }
 
     @objc private func zoomOutClicked(_ sender: Any?) {
@@ -827,6 +849,7 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
     }
 
     @objc private func applyClicked(_ sender: Any?) {
+        commitPendingLabelEdit(pushToWebView: false)
         // Validate focused native ID fields first; do not silently revert and close.
         if let responder = panel.firstResponder as? NSTextView,
            let field = responder.delegate as? NSTextField {
@@ -892,6 +915,44 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
 
     // MARK: - NSTextFieldDelegate
 
+    private func scheduleDebouncedLabelRender() {
+        labelRenderWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.labelRenderWorkItem = nil
+            self.pushStateToWebView()
+        }
+        labelRenderWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    private func commitPendingLabelEdit(pushToWebView shouldPush: Bool) {
+        let hadPendingRender = labelRenderWorkItem != nil
+        labelRenderWorkItem?.cancel()
+        labelRenderWorkItem = nil
+        if let baseline = labelEditBaseline {
+            labelEditBaseline = nil
+            if baseline != chart {
+                undoStack.append(baseline)
+                redoStack.removeAll()
+                undoButton.isEnabled = !undoStack.isEmpty
+                redoButton.isEnabled = !redoStack.isEmpty
+            }
+        }
+        if shouldPush && hadPendingRender {
+            pushStateToWebView()
+        }
+    }
+
+    func controlTextDidBeginEditing(_ obj: Notification) {
+        guard !isUpdatingControls, let field = obj.object as? NSTextField else { return }
+        if field === subgraphLabelField || field === nodeLabelField || field === edgeLabelField {
+            if labelEditBaseline == nil {
+                labelEditBaseline = chart
+            }
+        }
+    }
+
     func controlTextDidChange(_ obj: Notification) {
         guard !isUpdatingControls, let field = obj.object as? NSTextField else { return }
         if field === subgraphIDField, case .subgraph(let id) = selection {
@@ -904,14 +965,11 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
         } else if field === subgraphLabelField, case .subgraph(let id) = selection {
             let value = field.stringValue
             if let idx = chart.subgraphs.firstIndex(where: { $0.id == id }), chart.subgraphs[idx].label != value {
-                let previous = chart
+                if labelEditBaseline == nil { labelEditBaseline = chart }
                 chart.subgraphs[idx].label = value
-                undoStack.append(previous)
-                redoStack.removeAll()
-                undoButton.isEnabled = !undoStack.isEmpty
-                redoButton.isEnabled = !redoStack.isEmpty
+                undoButton.isEnabled = true
                 sourceTextView.string = chart.toMermaid()
-                pushStateToWebView()
+                scheduleDebouncedLabelRender()
             }
         } else if field === nodeIDField, case .node(let id) = selection {
             let candidate = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -923,26 +981,20 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
         } else if field === nodeLabelField, case .node(let id) = selection {
             let value = field.stringValue
             if let idx = chart.nodes.firstIndex(where: { $0.id == id }), chart.nodes[idx].label != value {
-                let previous = chart
+                if labelEditBaseline == nil { labelEditBaseline = chart }
                 chart.nodes[idx].label = value
-                undoStack.append(previous)
-                redoStack.removeAll()
-                undoButton.isEnabled = !undoStack.isEmpty
-                redoButton.isEnabled = !redoStack.isEmpty
+                undoButton.isEnabled = true
                 sourceTextView.string = chart.toMermaid()
-                pushStateToWebView()
+                scheduleDebouncedLabelRender()
             }
         } else if field === edgeLabelField, case .edge(let id) = selection {
             let value = field.stringValue
             if let idx = chart.edges.firstIndex(where: { $0.id == id }), chart.edges[idx].label != value {
-                let previous = chart
+                if labelEditBaseline == nil { labelEditBaseline = chart }
                 chart.edges[idx].label = value
-                undoStack.append(previous)
-                redoStack.removeAll()
-                undoButton.isEnabled = !undoStack.isEmpty
-                redoButton.isEnabled = !redoStack.isEmpty
+                undoButton.isEnabled = true
                 sourceTextView.string = chart.toMermaid()
-                pushStateToWebView()
+                scheduleDebouncedLabelRender()
             }
         }
     }
@@ -953,6 +1005,8 @@ final class MermaidEditorPanel: NSObject, NSWindowDelegate, WKNavigationDelegate
             commitNodeRename(from: oldID, to: field.stringValue)
         } else if field === subgraphIDField, case .subgraph(let oldID) = selection {
             commitSubgraphRename(from: oldID, to: field.stringValue)
+        } else if field === subgraphLabelField || field === nodeLabelField || field === edgeLabelField {
+            commitPendingLabelEdit(pushToWebView: true)
         }
     }
 

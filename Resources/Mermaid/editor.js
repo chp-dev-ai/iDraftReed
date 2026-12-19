@@ -30,7 +30,14 @@
         } catch (_) {}
     }
 
+    let lastSource = 'flowchart TD\n';
+
+    function isDarkMode() {
+        return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    }
+
     function initMermaid() {
+        const dark = isDarkMode();
         mermaid.initialize({
             startOnLoad: false,
             securityLevel: 'strict',
@@ -45,7 +52,19 @@
             flowchart: { htmlLabels: false },
             fontFamily: 'system-ui, sans-serif',
             theme: 'base',
-            themeVariables: {
+            themeVariables: dark ? {
+                primaryColor: '#253956',
+                primaryTextColor: '#e8f0fe',
+                primaryBorderColor: '#5e8fd9',
+                lineColor: '#8cb4ec',
+                secondaryColor: '#223d34',
+                tertiaryColor: '#453822',
+                clusterBkg: '#272c35',
+                clusterBorder: '#4c596e',
+                titleColor: '#e4ebf5',
+                edgeLabelBackground: '#262b33',
+                textColor: '#e4ebf5'
+            } : {
                 primaryColor: '#deebff',
                 primaryTextColor: '#172c49',
                 primaryBorderColor: '#3d6bab',
@@ -687,11 +706,20 @@
         renderOverlay();
     }
 
+    function syncStageSizer() {
+        const stage = document.getElementById('stage');
+        const sizer = document.getElementById('stage-sizer');
+        if (!stage || !sizer) return;
+        sizer.style.width = `${Math.ceil(stage.offsetWidth * zoom)}px`;
+        sizer.style.height = `${Math.ceil(stage.offsetHeight * zoom)}px`;
+    }
+
     function applyZoom(next) {
         zoom = Math.max(0.25, Math.min(3.0, next));
         const stage = document.getElementById('stage');
         if (stage) {
             stage.style.transform = `scale(${zoom})`;
+            syncStageSizer();
         }
         post({ type: 'zoomChanged', zoom });
     }
@@ -709,6 +737,7 @@
             selectedID: payload.selectedID || null
         };
         const source = payload.source || 'flowchart TD\n';
+        lastSource = source;
         const host = document.getElementById('diagram-host');
         const overlay = document.getElementById('overlay');
 
@@ -717,6 +746,7 @@
             overlay.replaceChildren();
             overlay.setAttribute('width', '0');
             overlay.setAttribute('height', '0');
+            syncStageSizer();
             setError(null);
             return { width: 0, height: 0 };
         }
@@ -745,6 +775,7 @@
 
             measureGeometry(svg);
             renderOverlay();
+            syncStageSizer();
             setError(null);
             return { width, height };
         } catch (err) {
@@ -755,6 +786,15 @@
 
     window.addEventListener('DOMContentLoaded', () => {
         initMermaid();
+        if (window.matchMedia) {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            mq.addEventListener('change', () => {
+                initMermaid();
+                if (state.nodes.length) {
+                    globalThis.updateEditorState({ ...state, source: lastSource });
+                }
+            });
+        }
 
         const viewport = document.getElementById('viewport');
         viewport.addEventListener('pointerdown', (e) => {
@@ -768,7 +808,7 @@
             renderOverlay();
         });
         viewport.addEventListener('dblclick', (e) => {
-            if (e.target === viewport || e.target.id === 'stage' || e.target.id === 'diagram-host') {
+            if (e.target === viewport || e.target.id === 'stage-sizer' || e.target.id === 'stage' || e.target.id === 'diagram-host') {
                 post({ type: 'addNode' });
             }
         });

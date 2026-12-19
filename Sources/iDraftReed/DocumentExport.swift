@@ -40,7 +40,23 @@ enum DocumentExport: String, CaseIterable, Codable {
                                       paper: profile?.paper ?? .a4, landscape: profile?.landscape ?? false)
         case .html:
             let safeTitle = MarkdownClipboard.escape(title)
-            let body = MarkdownClipboard.html(for: source)
+            var svgs: [String: String] = [:]
+            if AppPreferences.rendersMermaid {
+                let layout = MarkdownLiveLayout(source)
+                let lines = layout.lines.values.sorted(by: { $0.range.location < $1.range.location })
+                let diagramSources = lines.compactMap { line -> String? in
+                    guard let diagram = line.diagram, line.range.location == diagram.opening else { return nil }
+                    return diagram.source
+                }
+                if !diagramSources.isEmpty {
+                    let rendered = MermaidPreview.shared.renderSync(sources: diagramSources).svgs
+                    for (src, svg) in rendered {
+                        svgs[src] = svg
+                        svgs[src.trimmingCharacters(in: .whitespacesAndNewlines)] = svg
+                    }
+                }
+            }
+            let body = MarkdownClipboard.html(for: source, mermaidSVGs: svgs)
             return Data("""
                 <!doctype html>
                 <html><head><meta charset="utf-8"><title>\(safeTitle)</title></head>

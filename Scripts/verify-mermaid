@@ -79,6 +79,57 @@ assert(nested.edges[0].from == "ServiceX")
 assert(MermaidFlowchart.parse("sequenceDiagram\n    A->>B: hi") == nil)
 assert(MermaidFlowchart.parse("erDiagram\n    A ||--o{ B : has") == nil)
 
+// 5. Extended shapes: parallelogram, trapezoid, hexagon, doubleCircle (no silent rect rewrite).
+let shapeSource = """
+flowchart LR
+    A[/Input/] --> B[/Trap\\]
+    C[\\Lean\\] --> D[\\InvTrap/]
+    E{{Hex}} --> F(((Double)))
+"""
+guard let shapeChart = MermaidFlowchart.parse(shapeSource) else {
+    fatalError("Failed to parse extended node shapes")
+}
+assert(shapeChart.nodes.first(where: { $0.id == "A" })?.shape == .parallelogram)
+assert(shapeChart.nodes.first(where: { $0.id == "A" })?.label == "Input")
+assert(shapeChart.nodes.first(where: { $0.id == "B" })?.shape == .trapezoid)
+assert(shapeChart.nodes.first(where: { $0.id == "B" })?.label == "Trap")
+assert(shapeChart.nodes.first(where: { $0.id == "C" })?.shape == .parallelogramAlt)
+assert(shapeChart.nodes.first(where: { $0.id == "D" })?.shape == .trapezoidAlt)
+assert(shapeChart.nodes.first(where: { $0.id == "E" })?.shape == .hexagon)
+assert(shapeChart.nodes.first(where: { $0.id == "F" })?.shape == .doubleCircle)
+let shapeOut = shapeChart.toMermaid()
+guard let shapeReparsed = MermaidFlowchart.parse(shapeOut) else {
+    fatalError("Failed to reparse extended node shapes:\n\(shapeOut)")
+}
+assert(shapeReparsed.nodes.map(\.shape) == shapeChart.nodes.map(\.shape))
+
+// 6. YAML frontmatter, multiline %%{init}%%, and compact dotted text edge B-. maybe .->C.
+let frontmatterSource = """
+---
+title: Pipeline
+---
+%%{
+  init: {'theme': 'base'}
+}%%
+flowchart TD
+    A["Start"] --> B["Check"]
+    B-. maybe .->C["End"]
+"""
+guard let fmChart = MermaidFlowchart.parse(frontmatterSource) else {
+    fatalError("Failed to parse flowchart with YAML frontmatter and multiline init")
+}
+assert(fmChart.headerLines.count == 6, "Expected 6 header lines, got \(fmChart.headerLines.count)")
+assert(fmChart.edges.count == 2, "Expected 2 edges, got \(fmChart.edges.count)")
+assert(fmChart.edges[1].from == "B" && fmChart.edges[1].to == "C")
+assert(fmChart.edges[1].style == .dotted && fmChart.edges[1].label == "maybe")
+assert(fmChart.preservedLines.isEmpty, "Unexpected preserved lines: \(fmChart.preservedLines)")
+let fmOut = fmChart.toMermaid()
+assert(fmOut.hasPrefix("---\ntitle: Pipeline\n---\n"), "Frontmatter must stay at top:\n\(fmOut)")
+guard let fmReparsed = MermaidFlowchart.parse(fmOut) else {
+    fatalError("Failed to reparse frontmatter output")
+}
+assert(fmReparsed.edges.count == 2 && fmReparsed.edges[1].label == "maybe")
+
 print("Mermaid verification passed.")
 EOF
 

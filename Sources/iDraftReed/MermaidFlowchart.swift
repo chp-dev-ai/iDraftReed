@@ -27,7 +27,13 @@ struct MermaidFlowchart: Equatable, Codable {
         case subroutine
         case cylinder
         case circle
+        case doubleCircle
         case diamond
+        case hexagon
+        case parallelogram
+        case parallelogramAlt
+        case trapezoid
+        case trapezoidAlt
 
         var displayName: String {
             switch self {
@@ -37,7 +43,13 @@ struct MermaidFlowchart: Equatable, Codable {
             case .subroutine: L10n.text("Subroutine")
             case .cylinder: L10n.text("Database")
             case .circle: L10n.text("Circle")
+            case .doubleCircle: L10n.text("Double Circle")
             case .diamond: L10n.text("Diamond")
+            case .hexagon: L10n.text("Hexagon")
+            case .parallelogram: L10n.text("Parallelogram")
+            case .parallelogramAlt: L10n.text("Parallelogram (Alt)")
+            case .trapezoid: L10n.text("Trapezoid")
+            case .trapezoidAlt: L10n.text("Trapezoid (Alt)")
             }
         }
 
@@ -50,7 +62,13 @@ struct MermaidFlowchart: Equatable, Codable {
             case .subroutine: return "[[\"\(safe)\"]]"
             case .cylinder: return "[(\"\(safe)\")]"
             case .circle: return "((\"\(safe)\"))"
+            case .doubleCircle: return "(((\"\(safe)\")))"
             case .diamond: return "{\"\(safe)\"}"
+            case .hexagon: return "{{\"\(safe)\"}}"
+            case .parallelogram: return #"[/"\#(safe)"/]"#
+            case .parallelogramAlt: return #"[\"\#(safe)"\]"#
+            case .trapezoid: return #"[/"\#(safe)"\]"#
+            case .trapezoidAlt: return #"[\"\#(safe)"/]"#
             }
         }
     }
@@ -123,6 +141,7 @@ struct MermaidFlowchart: Equatable, Codable {
 
     var keyword: String = "flowchart"
     var direction: Direction = .td
+    var headerLines: [String] = []
     var subgraphs: [Subgraph] = []
     var nodes: [Node] = []
     var edges: [Edge] = []
@@ -276,6 +295,7 @@ struct MermaidFlowchart: Equatable, Codable {
 
     func toMermaid() -> String {
         var lines: [String] = []
+        lines.append(contentsOf: headerLines)
         lines.append("\(keyword) \(direction.rawValue)")
 
         let subgraphIDs = Set(subgraphs.map(\.id))
@@ -334,12 +354,48 @@ struct MermaidFlowchart: Equatable, Codable {
         var headerIndex: Int?
         var keyword = "flowchart"
         var direction: Direction = .td
+        var leadingHeaderLines: [String] = []
 
-        for (index, raw) in rawLines.enumerated() {
+        var scanIndex = 0
+        while scanIndex < rawLines.count {
+            let raw = rawLines[scanIndex]
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("%%") { continue }
+            if trimmed.isEmpty {
+                scanIndex += 1
+                continue
+            }
+            if trimmed == "---" {
+                if let closeIdx = ((scanIndex + 1)..<rawLines.count).first(where: {
+                    rawLines[$0].trimmingCharacters(in: .whitespaces) == "---"
+                }) {
+                    leadingHeaderLines.append(contentsOf: rawLines[scanIndex...closeIdx])
+                    scanIndex = closeIdx + 1
+                    continue
+                }
+                return nil
+            }
+            if trimmed.hasPrefix("%%{") {
+                if trimmed.contains("}%%") {
+                    leadingHeaderLines.append(raw)
+                    scanIndex += 1
+                    continue
+                }
+                if let closeIdx = ((scanIndex + 1)..<rawLines.count).first(where: {
+                    rawLines[$0].contains("}%%")
+                }) {
+                    leadingHeaderLines.append(contentsOf: rawLines[scanIndex...closeIdx])
+                    scanIndex = closeIdx + 1
+                    continue
+                }
+                return nil
+            }
+            if trimmed.hasPrefix("%%") {
+                leadingHeaderLines.append(raw)
+                scanIndex += 1
+                continue
+            }
             guard let header = parseHeader(trimmed) else { return nil }
-            headerIndex = index
+            headerIndex = scanIndex
             keyword = header.keyword
             direction = header.direction
             break
@@ -349,6 +405,7 @@ struct MermaidFlowchart: Equatable, Codable {
         var chart = MermaidFlowchart(
             keyword: keyword,
             direction: direction,
+            headerLines: leadingHeaderLines,
             subgraphs: [],
             nodes: [],
             edges: [],
@@ -361,12 +418,6 @@ struct MermaidFlowchart: Equatable, Codable {
         var subgraphStack: [String] = []
         var edgeCounter = 1
         var anonymousSubgraphIndex = 1
-
-        // Keep any leading comments before the header.
-        for index in 0..<headerIndex {
-            let trimmed = rawLines[index].trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { chart.preservedLines.append(rawLines[index]) }
-        }
 
         func upsertNode(_ parsed: Node, currentSubgraphID: String?) {
             // If an ID refers to an existing subgraph container (e.g. `API --> OA`), don't add it as a separate node.
@@ -388,11 +439,24 @@ struct MermaidFlowchart: Equatable, Codable {
             }
         }
 
-        for raw in rawLines.dropFirst(headerIndex + 1) {
+        var bodyIndex = headerIndex + 1
+        while bodyIndex < rawLines.count {
+            let raw = rawLines[bodyIndex]
+            bodyIndex += 1
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
 
-            // Preserve comments and styling/interaction directives verbatim.
+            // Preserve comments (including multi-line %%{...}%% directives) and styling/interaction directives verbatim.
+            if trimmed.hasPrefix("%%{") && !trimmed.contains("}%%") {
+                chart.preservedLines.append(raw)
+                while bodyIndex < rawLines.count {
+                    let next = rawLines[bodyIndex]
+                    bodyIndex += 1
+                    chart.preservedLines.append(next)
+                    if next.contains("}%%") { break }
+                }
+                continue
+            }
             if trimmed.hasPrefix("%%") ||
                 hasDirectivePrefix(trimmed, ["classDef", "class", "style", "linkStyle", "click", "accTitle", "accDescr"]) {
                 chart.preservedLines.append(raw)
@@ -608,8 +672,8 @@ struct MermaidFlowchart: Equatable, Codable {
             while index < chars.count {
                 let c = chars[index]
                 if c.isLetter || c.isNumber || c == "_" || c == "-" {
-                    // Stop before edge connectors such as -->, ---, -.->
-                    if c == "-" && (matches("-->") || matches("---") || matches("-.->") || matches("-.-") || matches("-- ")) {
+                    // Stop before edge connectors such as -->, ---, -.->, -. text .->
+                    if c == "-" && (matches("-->") || matches("---") || matches("-.") || matches("-- ")) {
                         break
                     }
                     index += 1
@@ -624,11 +688,16 @@ struct MermaidFlowchart: Equatable, Codable {
             if !isAtEnd && chars[index] == "&" { return nil }
 
             // Check optional shape delimiter immediately after id (or after no whitespace).
+            if matches("[/") || matches("[\\") {
+                return scanSlashOrBackslashShape(id: id)
+            }
             let shapePairs: [(open: String, close: String, shape: NodeShape)] = [
+                ("(((", ")))", .doubleCircle),
                 ("[(", ")]", .cylinder),
                 ("([", "])", .stadium),
                 ("[[", "]]", .subroutine),
                 ("((", "))", .circle),
+                ("{{", "}}", .hexagon),
                 ("[", "]", .rect),
                 ("(", ")", .rounded),
                 ("{", "}", .diamond)
@@ -641,6 +710,49 @@ struct MermaidFlowchart: Equatable, Codable {
                 }
             }
             return Node(id: id, label: id, shape: .rect)
+        }
+
+        private mutating func scanSlashOrBackslashShape(id: String) -> Node? {
+            let isSlashOpen = matches("[/")
+            index += 2
+            let start = index
+            var inQuotes = false
+            var escaped = false
+            while index < chars.count {
+                let c = chars[index]
+                if escaped {
+                    escaped = false
+                    index += 1
+                    continue
+                }
+                if c == "\\" && inQuotes {
+                    escaped = true
+                    index += 1
+                    continue
+                }
+                if c == "\"" {
+                    inQuotes.toggle()
+                    index += 1
+                    continue
+                }
+                if !inQuotes {
+                    let isSlashClose = matches("/]")
+                    let isBackslashClose = matches("\\]")
+                    if isSlashClose || isBackslashClose {
+                        let rawLabel = String(chars[start..<index])
+                        index += 2
+                        let shape: NodeShape = switch (isSlashOpen, isSlashClose) {
+                        case (true, true): .parallelogram
+                        case (true, false): .trapezoid
+                        case (false, false): .parallelogramAlt
+                        case (false, true): .trapezoidAlt
+                        }
+                        return Node(id: id, label: unescapeLabel(rawLabel), shape: shape)
+                    }
+                }
+                index += 1
+            }
+            return nil
         }
 
         private mutating func scanDelimited(open: String, close: String) -> String? {

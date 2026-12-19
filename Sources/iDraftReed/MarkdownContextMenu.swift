@@ -232,7 +232,7 @@ extension MarkdownTextView {
         }
     }
 
-    private static let viewableFileExtensions: Set<String> = ["html", "htm", "pdf", "svg", "png", "jpeg", "jpg", "gif", "webp", "txt"]
+    private static let viewableFileExtensions: Set<String> = ["html", "htm", "pdf", "svg", "png", "jpeg", "jpg", "gif", "webp"]
 
     private func resolvedMarkdownLink(_ target: URL) -> URL? {
         if target.absoluteString.hasPrefix("#") {
@@ -246,7 +246,7 @@ extension MarkdownTextView {
         case "mailto": return resolved.absoluteString.count > "mailto:".count ? resolved : nil
         case "file":
             if let host = resolved.host, !host.isEmpty, host.lowercased() != "localhost" { return nil }
-            return OpenLocations.isMarkdown(resolved) ||
+            return OpenLocations.isSupportedDocument(resolved) ||
                 Self.viewableFileExtensions.contains(resolved.pathExtension.lowercased()) ? resolved : nil
         default: return nil
         }
@@ -260,7 +260,7 @@ extension MarkdownTextView {
         if url.absoluteString.hasPrefix("#") {
             if let fragment, revealAnchor?(fragment) == true { return }
             NSSound.beep()
-        } else if url.isFileURL && OpenLocations.isMarkdown(url) {
+        } else if url.isFileURL && OpenLocations.isSupportedDocument(url) {
             let file = URL(fileURLWithPath: url.path).standardizedFileURL.resolvingSymlinksInPath()
             if let fragment, file == documentURL?.standardizedFileURL.resolvingSymlinksInPath() {
                 if revealAnchor?(fragment) != true { NSSound.beep() }
