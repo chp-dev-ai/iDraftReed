@@ -2,7 +2,7 @@ import AppKit
 
 struct MarkdownLiveLayout {
     enum Role: Equatable {
-        case body, heading(Int), quote, list, ordered, code, fence, setext, linkDefinition, table(Bool), tableDivider, rule
+        case body, heading(Int), quote, list, ordered, code, fence, setext, linkDefinition, htmlComment, htmlAnchor, table(Bool), tableDivider, rule
     }
 
     struct Inline: Equatable {
@@ -55,6 +55,7 @@ struct MarkdownLiveLayout {
         let raw: String
         let contentLength: Int
         var role: Role = .body
+        var isQuoted = false
         var hasParsedContent = false
         var inline: [Inline] = []
         var recoveredEmphasisMarkers: [NSRange]?
@@ -72,7 +73,7 @@ struct MarkdownLiveLayout {
             guard range == other.range || (diagram == nil && other.diagram == nil &&
                   mathBlock == nil && other.mathBlock == nil) else { return false }
             return contentLength == other.contentLength && role == other.role &&
-                hasParsedContent == other.hasParsedContent && inline == other.inline &&
+                isQuoted == other.isQuoted && hasParsedContent == other.hasParsedContent && inline == other.inline &&
                 recoveredEmphasisMarkers == other.recoveredEmphasisMarkers &&
                 codePart == other.codePart && codeLineNumber == other.codeLineNumber &&
                 inferredCodeLanguage == other.inferredCodeLanguage &&
@@ -197,7 +198,7 @@ struct MarkdownLiveLayout {
                 let first = max(0, origin.startLine - 1)
                 let last = min(rows.count - 1, origin.endLine - 1)
                 guard first <= last else { continue }
-                let role = Self.role(for: run.presentationIntent)
+                let (role, isQuoted) = Self.role(for: run.presentationIntent)
                 let style = run.inlinePresentationIntent ?? []
                 let linked = run.link
                 let image = run.imageURL
@@ -228,6 +229,7 @@ struct MarkdownLiveLayout {
                 for index in first...last {
                     rows[index].hasParsedContent = true
                     if role != .body { rows[index].role = role }
+                    if isQuoted { rows[index].isQuoted = true }
                     guard let range else { continue }
                     let absolute = NSRange(location: rows[index].range.location, length: rows[index].contentLength)
                     let overlap = NSIntersectionRange(range, absolute)
@@ -251,7 +253,9 @@ struct MarkdownLiveLayout {
             MarkdownMath.markBlocks(in: &rows, source: text)
         }
         hasDiagrams = rows.contains { $0.diagram != nil }
-        blockDecorationOffsets = rows.compactMap { $0.codePart != nil || $0.role == .rule ? $0.range.location : nil }
+        blockDecorationOffsets = rows.compactMap {
+            $0.codePart != nil || $0.role == .rule || $0.isQuoted || $0.role == .quote ? $0.range.location : nil
+        }
         hasLinkMarkup = rows.contains { $0.inline.contains { $0.link != nil } }
         hasBareLinkCandidates = MarkdownInlineSyntax.mayContainBareLink(source)
         try checkCancellation()
@@ -289,7 +293,7 @@ struct MarkdownLiveLayout {
             let reportedLine = rows[position.startLine - 1]
             // Foundation can report a table header at the preceding paragraph's line with a cumulative byte column.
             let column = position.startColumn - 1
-            guard column >= reportedLine.contentLength, role(for: run.presentationIntent) == .table(true),
+            guard column >= reportedLine.contentLength, role(for: run.presentationIntent).0 == .table(true),
                   column >= reportedLine.raw.utf8.count,
                   let lineStart = Range(NSRange(location: reportedLine.range.location, length: 0), in: source)?.lowerBound,
                   let byteIndex = source.utf8.index(lineStart, offsetBy: column, limitedBy: source.utf8.endIndex),
@@ -534,20 +538,25 @@ struct MarkdownLiveLayout {
         return merged
     }
 
-    private static func role(for intent: PresentationIntent?) -> Role {
-        for component in intent?.components ?? [] {
+    private static func role(for intent: PresentationIntent?) -> (Role, Bool) {
+        let components = intent?.components ?? []
+        let isQuoted = components.contains {
+            if case .blockQuote = $0.kind { return true }
+            return false
+        }
+        for component in components {
             switch component.kind {
-            case .header(let level): return .heading(level)
-            case .blockQuote: return .quote
-            case .unorderedList: return .list
-            case .orderedList: return .ordered
-            case .codeBlock: return .code
-            case .tableHeaderRow: return .table(true)
-            case .tableRow, .table: return .table(false)
+            case .header(let level): return (.heading(level), isQuoted)
+            case .blockQuote: return (.quote, true)
+            case .unorderedList: return (.list, isQuoted)
+            case .orderedList: return (.ordered, isQuoted)
+            case .codeBlock: return (.code, isQuoted)
+            case .tableHeaderRow: return (.table(true), isQuoted)
+            case .tableRow, .table: return (.table(false), isQuoted)
             default: continue
             }
         }
-        return .body
+        return (.body, isQuoted)
     }
 
     private static func prepareAlerts(in rows: inout [Line]) {
@@ -627,6 +636,7 @@ struct MarkdownLiveLayout {
     private static func markBlockBoundaries(_ lines: inout [Line], source: String) {
         typealias Fence = (marker: Character, length: Int, row: Int, language: String)
         var opening: Fence?
+        var inHTMLComment = false
         var budget = CodeHighlight.documentBudget
         var tokenBudget = 8_192
         var detectionBudget = CodeLanguageDetector.documentBudget
@@ -709,6 +719,20 @@ struct MarkdownLiveLayout {
                 lines[index].codeLineNumber = index - opening.row
                 lines[index].role = .code
                 lines[index].codePart = .body
+            } else if inHTMLComment, lines[index].role == .body {
+                lines[index].role = .htmlComment
+                if text.contains("-->") { inHTMLComment = false }
+            } else if lines[index].role == .body,
+                      text.trimmingCharacters(in: .whitespaces).hasPrefix("<!--") {
+                lines[index].role = .htmlComment
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                if !trimmed.dropFirst(4).contains("-->") {
+                    inHTMLComment = true
+                }
+            } else if lines[index].role == .body,
+                      text.range(of: #"^ {0,3}<a[ \t]+(?:id|name)[ \t]*=[ \t]*["'][^"']+["'][ \t]*(?:>[ \t]*</a>|/>)[ \t]*$"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil {
+                lines[index].role = .htmlAnchor
             } else if !lines[index].hasParsedContent,
                       MarkdownInlineSyntax.definitionWithDestination(text) {
                 lines[index].role = .linkDefinition

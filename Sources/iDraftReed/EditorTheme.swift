@@ -7,6 +7,7 @@ struct EditorTheme {
     let accent: NSColor
     let heading: NSColor
     let codeBackground: NSColor
+    let quoteBackground: NSColor
     let tableHeaderBackground: NSColor
     let tableBorder: NSColor
     let tableHeaderCGColor: CGColor
@@ -71,6 +72,7 @@ struct EditorTheme {
                 accent: flatten(accent),
                 heading: flatten(heading),
                 codeBackground: flatten(resolvedText.withAlphaComponent(0.065)),
+                quoteBackground: flatten(resolvedText.withAlphaComponent(0.035)),
                 tableHeaderBackground: flatten(resolvedText.withAlphaComponent(0.075)),
                 tableBorder: flatten(resolvedText.withAlphaComponent(0.24)),
                 codeString: flatten(codeString),
@@ -127,7 +129,8 @@ struct EditorTheme {
     }
 
     private init(background: NSColor, text: NSColor, secondary: NSColor, accent: NSColor, heading: NSColor,
-                 codeBackground: NSColor? = nil, tableHeaderBackground: NSColor? = nil, tableBorder: NSColor? = nil,
+                 codeBackground: NSColor? = nil, quoteBackground: NSColor? = nil,
+                 tableHeaderBackground: NSColor? = nil, tableBorder: NSColor? = nil,
                  codeString: NSColor = EditorTheme.defaultCodeString,
                  codeNumber: NSColor = EditorTheme.defaultCodeNumber,
                  lineSpacing: CGFloat, fontFamily: String?, headingFamily: String?) {
@@ -137,6 +140,7 @@ struct EditorTheme {
         self.accent = accent
         self.heading = heading
         self.codeBackground = codeBackground ?? text.withAlphaComponent(0.065)
+        self.quoteBackground = quoteBackground ?? text.withAlphaComponent(0.035)
         let resolvedHeader = tableHeaderBackground ?? text.withAlphaComponent(0.075)
         let resolvedBorder = tableBorder ?? text.withAlphaComponent(0.24)
         self.tableHeaderBackground = resolvedHeader

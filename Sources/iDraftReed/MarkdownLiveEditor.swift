@@ -632,7 +632,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             guard text.range(of: "<br", options: [.literal, .caseInsensitive], range: paragraph).location != NSNotFound,
                   let line = currentLayout.lines[paragraph.location] else { continue }
             switch line.role {
-            case .code, .fence, .setext, .linkDefinition, .tableDivider:
+            case .code, .fence, .setext, .linkDefinition, .htmlComment, .htmlAnchor, .tableDivider:
                 continue
             default:
                 break
@@ -1225,6 +1225,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
         guard width > 0 else { return }
 
         var block: NSRect?
+        var quoteBlock: NSRect?
         let scale = editor.window?.backingScaleFactor ?? 1
         let thickness = 1 / scale
         let columnStart = origin.x + (editor.textContainer?.lineFragmentPadding ?? 0)
@@ -1244,6 +1245,14 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             block = nil
         }
 
+        func fillQuoteBlock() {
+            if let quoteBlock, quoteBlock.intersects(dirtyRect) {
+                editor.editorTheme.quoteBackground.setFill()
+                NSBezierPath(roundedRect: quoteBlock, xRadius: 6, yRadius: 6).fill()
+            }
+            quoteBlock = nil
+        }
+
         manager.enumerateTextLayoutFragments(from: start, options: []) { fragment in
             let offset = storage.offset(from: documentStart, to: fragment.rangeInElement.location)
             guard offset <= decorated.upperBound else { return false }
@@ -1256,6 +1265,12 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             }
             guard let part = line?.codePart else {
                 fillBlock()
+                if let line, line.isQuoted || line.role == .quote {
+                    let rect = NSRect(x: origin.x, y: origin.y + frame.minY, width: width, height: frame.height)
+                    quoteBlock = quoteBlock.map { $0.union(rect) } ?? rect
+                } else {
+                    fillQuoteBlock()
+                }
                 if let line, line.role == .rule, ruleEnd > columnStart,
                    marked.location == NSNotFound || NSIntersectionRange(marked, line.range).length == 0 {
                     let y = floor((origin.y + frame.midY) * scale) / scale
@@ -1269,6 +1284,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
                 }
                 return true
             }
+            fillQuoteBlock()
             if let attributes = lineNumberAttributes, let number = line?.codeLineNumber {
                 let label = String(number) as NSString
                 let size = label.size(withAttributes: attributes)
@@ -1288,6 +1304,7 @@ final class MarkdownLiveEditor: NSObject, @preconcurrency NSTextContentStorageDe
             return true
         }
         fillBlock()
+        fillQuoteBlock()
     }
 
     func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: NSTextLocation,

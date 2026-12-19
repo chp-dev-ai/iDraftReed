@@ -20,8 +20,8 @@ enum MarkdownLiveParagraph {
     private static let escapedPipe = regex(#"(\\+)\|"#)
     private static let alertSyntax = regex(#"\[![A-Za-z]+\]"#)
     private static let quotePrefix = regex(#"^ {0,3}(?:>[ \t]?)+[ \t]*"#)
-    private static let listPrefix = regex(#"^([ \t]*)([-+*])(?=[ \t])"#)
-    private static let taskPrefix = regex(#"^[ \t]*[-+*][ \t]+\[([ xX])\](?=[ \t]|$)"#)
+    private static let listPrefix = regex(#"([ \t]*)([-+*])(?=[ \t])"#)
+    private static let taskPrefix = regex(#"[ \t]*[-+*][ \t]+\[([ xX])\](?=[ \t]|$)"#)
     private static let underline = regex(#"<u>([^\r\n]+?)</u>"#)
     private static let highlight = regex(#"(?<!\\)==([^=\r\n]+)==(?![=])"#)
 
@@ -69,6 +69,17 @@ enum MarkdownLiveParagraph {
         var markers: [(NSRange, String)] = []
         var attachments: [Int: NSTextAttachment] = [:]
 
+        var listStart = 0
+        if line.isQuoted || line.role == .quote {
+            color = theme.secondary
+            style.firstLineHeadIndent = 9
+            style.headIndent = 9
+            if let range = quotePrefix.firstMatch(in: source as String, range: body)?.range {
+                addMarker(range, replacement: range.length > 1 ? "▎ " : "▎", to: &markers)
+                listStart = NSMaxRange(range)
+            }
+        }
+
         switch line.role {
         case .heading(let level):
             let scale = [2.15, 1.57, 1.31, 1.17, 1.08, 1.0][max(0, min(5, level - 1))]
@@ -79,23 +90,19 @@ enum MarkdownLiveParagraph {
             addMarker(headingPrefix.firstMatch(in: source as String, range: body)?.range, to: &markers)
             addMarker(headingSuffix.firstMatch(in: source as String, range: body)?.range, to: &markers)
         case .quote:
-            color = theme.secondary
-            style.firstLineHeadIndent = 9
-            style.headIndent = 9
-            if let range = quotePrefix.firstMatch(in: source as String, range: body)?.range {
-                addMarker(range, replacement: range.length > 1 ? "▎ " : "▎", to: &markers)
-            }
             if extensions.alerts, let alert = line.alertHeading, let tag = alertSyntax.firstMatch(in: source as String, range: body)?.range {
                 color = alert == .warning || alert == .caution ? theme.codeColor(.number) : theme.accent
                 font = theme.font(size: size, heading: true)
                 addMarker(tag, replacement: alert.title, to: &markers)
             }
         case .list:
-            if let match = taskPrefix.firstMatch(in: source as String, range: body) {
+            let listRange = NSRange(location: listStart, length: body.length - listStart)
+            if let match = taskPrefix.firstMatch(in: source as String, options: .anchored, range: listRange) {
                 let checked = source.substring(with: match.range(at: 1)).lowercased() == "x"
                 addMarker(match.range, replacement: checked ? "☑" : "☐", to: &markers)
             } else {
-                addMarker(listPrefix.firstMatch(in: source as String, range: body)?.range(at: 2), replacement: "•", to: &markers)
+                addMarker(listPrefix.firstMatch(in: source as String, options: .anchored, range: listRange)?.range(at: 2),
+                          replacement: "•", to: &markers)
             }
         case .ordered:
             break
@@ -148,7 +155,7 @@ enum MarkdownLiveParagraph {
             case nil:
                 background = theme.codeBackground
             }
-        case .setext, .linkDefinition:
+        case .setext, .linkDefinition, .htmlComment, .htmlAnchor:
             font = .systemFont(ofSize: 5)
             addMarker(body, to: &markers)
         case .table(let header):
@@ -189,7 +196,7 @@ enum MarkdownLiveParagraph {
             for token in line.codeTokens {
                 paragraph.addAttribute(.foregroundColor, value: theme.codeColor(token.kind), range: token.range)
             }
-        case .fence, .setext, .linkDefinition:
+        case .fence, .setext, .linkDefinition, .htmlComment, .htmlAnchor:
             break
         default:
             let structural = markers

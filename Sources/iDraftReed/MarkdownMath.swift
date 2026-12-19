@@ -69,7 +69,7 @@ enum MarkdownMath {
     static func inline(in line: MarkdownLiveLayout.Line, extensions: MarkdownExtensions,
                        excluding excluded: [NSRange] = []) -> [Span] {
         guard extensions.inlineMath, line.contentLength <= 16_384, line.role != .code, line.role != .fence,
-              line.role != .linkDefinition,
+              line.role != .linkDefinition, line.role != .htmlComment, line.role != .htmlAnchor,
               line.raw.utf8.contains(36) ||
                 (extensions.latexMathDelimiters && line.raw.utf8.contains(92) &&
                  line.raw.range(of: #"\("#, options: .literal) != nil) else { return [] }

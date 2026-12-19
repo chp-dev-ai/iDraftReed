@@ -75,7 +75,7 @@ assert(nested.nodes.first(where: { $0.id == "X" })?.subgraphID == "Outer")
 assert(nested.renameNode(from: "X", to: "ServiceX"))
 assert(nested.edges[0].from == "ServiceX")
 
-// 4. Reject non-flowchart diagrams.
+// 4. Reject non-flowchart diagrams in MermaidFlowchart, accept them in MermaidDiagramDocument.
 assert(MermaidFlowchart.parse("sequenceDiagram\n    A->>B: hi") == nil)
 assert(MermaidFlowchart.parse("erDiagram\n    A ||--o{ B : has") == nil)
 
@@ -130,11 +130,57 @@ guard let fmReparsed = MermaidFlowchart.parse(fmOut) else {
 }
 assert(fmReparsed.edges.count == 2 && fmReparsed.edges[1].label == "maybe")
 
+// 7. Universal diagram parser & round-trip across all 23 non-flowchart diagram types.
+let universalSamples: [(String, MermaidDiagramKind)] = [
+    ("sequenceDiagram\n    桌面及 Worker ->> Go 业务服务: 对候选修订提交人工批准\n    Go 业务服务 -->> 桌面及 Worker: 返回结果", .sequenceDiagram),
+    ("stateDiagram-v2\n    [*] --> Idle\n    Idle --> Running : start", .stateDiagram),
+    ("classDiagram\n    Animal <|-- Duck : inherits", .classDiagram),
+    ("erDiagram\n    AUTHOR ||--o{ DOCUMENT : owns", .erDiagram),
+    ("gantt\n    title Plan\n    section Core\n    Task A : a1, 2026-01-01, 3d", .gantt),
+    ("pie title Pets\n    \"Dogs\" : 60\n    \"Cats\" : 40", .pie),
+    ("gitGraph\n    commit\n    branch dev\n    checkout dev\n    commit", .gitGraph),
+    ("journey\n    title Day\n    section Morning\n    Coffee: 5: Me", .journey),
+    ("mindmap\n    root((Topic))\n        Branch A\n        Branch B", .mindmap),
+    ("timeline\n    title History\n    2025 : v1\n    2026 : v2", .timeline),
+    ("quadrantChart\n    title Priority\n    Item A: [0.3, 0.7]", .quadrantChart),
+    ("requirementDiagram\n    requirement req1 {\n        id: 1\n    }", .requirementDiagram),
+    ("C4Context\n    Person(user, \"User\")", .c4),
+    ("sankey-beta\n    A,B,10", .sankey),
+    ("xychart-beta\n    title \"Sales\"\n    bar [10, 20]", .xychart),
+    ("block-beta\n    columns 2\n    A B", .block),
+    ("packet-beta\n    0-7: \"Version\"", .packet),
+    ("kanban\n    Todo\n        Task 1", .kanban),
+    ("architecture-beta\n    service api(server)[API]", .architecture),
+    ("radar-beta\n    title Skills\n    axis A, B, C", .radar),
+    ("treemap-beta\n    \"Root\"\n        \"Leaf\": 10", .treemap),
+    ("venn-beta\n    set A\n    set B", .venn)
+]
+for (sample, expectedKind) in universalSamples {
+    guard var doc = MermaidDiagramDocument.parse(sample) else {
+        fatalError("Failed to parse universal diagram \(expectedKind)")
+    }
+    assert(doc.kind == expectedKind, "Expected \(expectedKind), got \(doc.kind)")
+    let roundTrip = doc.toMermaid()
+    assert(MermaidDiagramDocument.parse(roundTrip) != nil, "Failed to reparse \(expectedKind):\n\(roundTrip)")
+    _ = doc.addDefaultEntry()
+    assert(MermaidDiagramDocument.parse(doc.toMermaid()) != nil)
+}
+if let seq = MermaidDiagramDocument.parse(universalSamples[0].0) {
+    assert(seq.entries.count == 2)
+    if case .message(let from, let arrow, let to, let text, _) = seq.entries[0] {
+        assert(from == "桌面及 Worker" && arrow == "->>" && to == "Go 业务服务" && text == "对候选修订提交人工批准")
+    } else {
+        fatalError("Expected sequence message entry")
+    }
+}
+
 print("Mermaid verification passed.")
 EOF
 
-cat "$ROOT/Sources/iDraftReed/MermaidFlowchart.swift" "$TMPDIR_WORK/harness.swift" > "$TMPDIR_WORK/combined.swift"
+cat "$ROOT/Sources/iDraftReed/MermaidFlowchart.swift" "$ROOT/Sources/iDraftReed/MermaidDiagramModel.swift" "$TMPDIR_WORK/harness.swift" > "$TMPDIR_WORK/combined.swift"
 swift "$TMPDIR_WORK/combined.swift"
 test -f "$ROOT/Resources/Mermaid/editor.html"
 test -f "$ROOT/Resources/Mermaid/editor.css"
 test -f "$ROOT/Resources/Mermaid/editor.js"
+test -f "$ROOT/Resources/Mermaid/universal_editor.html"
+test -f "$ROOT/Resources/Mermaid/universal_editor.js"

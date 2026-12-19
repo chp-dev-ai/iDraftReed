@@ -96,6 +96,7 @@ final class MarkdownTextView: NSTextView {
     private var mermaidActions: NSStackView?
     private var mermaidViewer: MermaidPanel?
     private var mermaidEditor: MermaidEditorPanel?
+    private var mermaidUniversalEditor: MermaidUniversalEditorPanel?
     private var hoveredMermaidOffset: Int?
     private var mermaidSelectionUpdateScheduled = false
     private var typewriterCenteringScheduled = false
@@ -1897,7 +1898,7 @@ final class MarkdownTextView: NSTextView {
             let canVisual = isEditable && mermaidCode(at: diagram.offset).map { code in
                 let source = string as NSString
                 guard NSMaxRange(code.body) <= source.length else { return false }
-                return MermaidFlowchart.canVisuallyEdit(source.substring(with: code.body))
+                return canVisuallyEditMermaid(source.substring(with: code.body))
             } ?? false
             visual.isHidden = !canVisual
         }
@@ -1992,18 +1993,18 @@ final class MarkdownTextView: NSTextView {
         if let code { showMermaidVisualEditor(code) }
     }
 
+    private func canVisuallyEditMermaid(_ source: String) -> Bool {
+        MermaidFlowchart.canVisuallyEdit(source) || MermaidDiagramDocument.canVisuallyEdit(source)
+    }
+
     private func showMermaidVisualEditor(_ code: MarkdownBlocks.Code) {
         guard let window, window.attachedSheet == nil, isEditable, !hasMarkedText() else { return }
         let source = string as NSString
         guard NSMaxRange(code.body) <= source.length else { return }
         let originalBody = source.substring(with: code.body)
-        guard let flowchart = MermaidFlowchart.parse(originalBody) else { return }
-
-        hideMermaidActions()
-        mermaidEditor?.dismiss()
         let bodyRange = code.body
-        let editorPanel = MermaidEditorPanel(flowchart: flowchart)
-        editorPanel.onApply = { [weak self] updated in
+
+        let applyUpdated: (String) -> Void = { [weak self] updated in
             guard let self, self.isEditable, !self.hasMarkedText() else { return }
             let current = self.string as NSString
             guard NSMaxRange(bodyRange) <= current.length,
@@ -2032,11 +2033,30 @@ final class MarkdownTextView: NSTextView {
                 self.didChangeText()
             }
         }
-        editorPanel.onClose = { [weak self, weak editorPanel] in
-            if self?.mermaidEditor === editorPanel { self?.mermaidEditor = nil }
+
+        if let flowchart = MermaidFlowchart.parse(originalBody) {
+            hideMermaidActions()
+            mermaidEditor?.dismiss()
+            mermaidUniversalEditor?.dismiss()
+            let editorPanel = MermaidEditorPanel(flowchart: flowchart)
+            editorPanel.onApply = applyUpdated
+            editorPanel.onClose = { [weak self, weak editorPanel] in
+                if self?.mermaidEditor === editorPanel { self?.mermaidEditor = nil }
+            }
+            mermaidEditor = editorPanel
+            editorPanel.show(in: window)
+        } else if let doc = MermaidDiagramDocument.parse(originalBody) {
+            hideMermaidActions()
+            mermaidEditor?.dismiss()
+            mermaidUniversalEditor?.dismiss()
+            let editorPanel = MermaidUniversalEditorPanel(document: doc)
+            editorPanel.onApply = applyUpdated
+            editorPanel.onClose = { [weak self, weak editorPanel] in
+                if self?.mermaidUniversalEditor === editorPanel { self?.mermaidUniversalEditor = nil }
+            }
+            mermaidUniversalEditor = editorPanel
+            editorPanel.show(in: window)
         }
-        mermaidEditor = editorPanel
-        editorPanel.show(in: window)
     }
 
     private func showMermaidSource(_ code: MarkdownBlocks.Code) {
@@ -2174,7 +2194,7 @@ final class MarkdownTextView: NSTextView {
             let source = string as NSString
             let canVisualEdit = isEditable && !hasMarkedText() &&
                 NSMaxRange(mermaid.body) <= source.length &&
-                MermaidFlowchart.canVisuallyEdit(source.substring(with: mermaid.body))
+                canVisuallyEditMermaid(source.substring(with: mermaid.body))
             addContextItem(to: menu, title: L10n.text("View Mermaid Diagram…"), action: #selector(viewMermaidDiagram(_:)),
                            enabled: mermaidImage(for: mermaid) != nil, value: mermaid)
             addContextItem(to: menu, title: L10n.text("Edit Mermaid Visually…"), action: #selector(editMermaidVisually(_:)),
@@ -2207,7 +2227,7 @@ final class MarkdownTextView: NSTextView {
             guard isEditable, !hasMarkedText(), let code = mermaidCode(at: selectedRange().location) else { return false }
             let source = string as NSString
             guard NSMaxRange(code.body) <= source.length else { return false }
-            return MermaidFlowchart.canVisuallyEdit(source.substring(with: code.body))
+            return canVisuallyEditMermaid(source.substring(with: code.body))
         }
         if item.action == #selector(zoomEditor(_:)), let item = item as? NSMenuItem,
            let zoom = Zoom(rawValue: item.tag), let scroll = enclosingScrollView {
